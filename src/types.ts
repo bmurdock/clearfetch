@@ -157,6 +157,7 @@ export interface BeforeRequestContext {
   input: string | URL
   url: URL
   headers: Headers
+  /** Prepared payload, including serialized JSON. An omitted body is undefined and an explicit null body stays null. */
   readonly body?: BodyInit | null
   readonly options: HookRequestOptions
 }
@@ -164,7 +165,7 @@ export interface BeforeRequestContext {
 /**
  * Context passed to `afterResponse` hooks.
  *
- * `response` is a cloned `Response` intended for safe inspection.
+ * Each hook receives its own response clone. Await body reads inside the hook.
  */
 export interface AfterResponseContext {
   input: string | URL
@@ -177,8 +178,9 @@ export interface AfterResponseContext {
  * Context passed to `onError` hooks.
  *
  * Transport, HTTP, timeout, abort, and parse failures are normalized before
- * this hook runs. Hook failures and request-construction failures are exposed
- * as thrown so they are not hidden behind misleading wrapper errors.
+ * this hook runs. Preparation failures (including retry snapshots and rebuilds)
+ * and request-construction failures are exposed as thrown. A hook failure is
+ * exposed as thrown unless cancellation wins while the hook is running.
  */
 export interface ErrorContext {
   input: string | URL

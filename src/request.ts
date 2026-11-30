@@ -4,8 +4,8 @@ import type { RequestOptions } from './types.js'
 /**
  * Performs a one-off HTTP request without creating a client instance.
  *
- * The default response mode is `json`, which returns `T | undefined` for
- * empty response bodies.
+ * The default JSON mode resolves to the parsed value, or `undefined` when a
+ * successful response has an empty body. The generic type is caller-supplied.
  */
 export function request<T = unknown>(
   input: string | URL,

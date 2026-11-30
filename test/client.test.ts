@@ -4,6 +4,34 @@ import test from 'node:test'
 import { ConfigError, HttpError, NetworkError } from '../src/errors.js'
 import { createClient } from '../src/index.js'
 import { request } from '../src/request.js'
+import { withMockedFetch } from './helpers/mock-fetch.js'
+
+test('extended clients scope inherited credential headers to their parent origin', async () => {
+  const seen: Headers[] = []
+  const parent = createClient({
+    baseURL: 'https://api.example.com/v1/',
+    headers: { Authorization: 'parent', 'X-API-Key': 'parent-key', Accept: 'text/plain' },
+  })
+  const otherBase = new URL('https://api.example.com:8443/')
+  await withMockedFetch(async (input) => {
+    seen.push((input as Request).headers)
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await parent.extend({ baseURL: 'https://api.example.com:443/v2/' }).get('status')
+    await parent.extend({ baseURL: otherBase }).get('status')
+    await parent.extend({ baseURL: otherBase, headers: { Authorization: 'child' } }).get('status')
+    await parent.get('status')
+  })
+
+  assert.deepEqual(seen.map((headers) => [
+    headers.get('authorization'), headers.get('x-api-key'), headers.get('accept'),
+  ]), [
+    ['parent', 'parent-key', 'text/plain'],
+    [null, null, 'text/plain'],
+    ['child', null, 'text/plain'],
+    ['parent', 'parent-key', 'text/plain'],
+  ])
+})
 
 test('public request surfaces reject invalid option containers', async () => {
   const client = createClient()

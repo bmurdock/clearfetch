@@ -5,6 +5,19 @@ the matching `vX.Y.Z` tag to publish to npm and a GitHub Release to exist.
 Versions `1.0.0` and `1.0.1` predate the GitHub Release record requirement;
 their npm publications and Git tags remain the historical release evidence.
 
+## 4.0.0
+
+### Breaking changes
+
+- Drop inherited sensitive header defaults when an extended client changes base
+  origin. See the [migration guide](./MIGRATION.md#migrate-from-3x-to-400).
+- Preserve a bodyless request across hooks and retry attempts.
+
+### Fixes
+
+- Report initial retry snapshot failures through `onError`.
+- Run packed-artifact checks without a Unix shell.
+
 ## 3.0.0
 
 ### Breaking changes

@@ -12,7 +12,7 @@ Describe the change and why it exists.
 - [ ] `npm run check:lockfile`
 - [ ] `npm run check:package-metadata`
 - [ ] `npm run check:pack-smoke`
-- [ ] `npm run check:publish-dry-run` when release behavior changes
+- [ ] For release changes, retain the candidate with `npm run check:pack-smoke -- --retain`, then run `npm run check:publish-dry-run -- <tarball>` with the reported path
 - [ ] `npm run check:dependency-audit` performed when dependencies or lockfiles change
 - [ ] `npm run check:dependency-signatures` performed when dependencies or lockfiles change
 

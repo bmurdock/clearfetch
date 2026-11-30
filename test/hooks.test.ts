@@ -13,6 +13,26 @@ import {
 } from './helpers/mock-fetch.js'
 import { trackOriginalResponseBodyCancellation } from './helpers/response-body.js'
 
+test('a beforeRequest hook cannot supply a missing body on a retryable POST', async () => {
+  const bodies: (ReadableStream | null)[] = []
+  await withMockedFetch(async (input) => {
+    bodies.push((input as Request).body)
+    return new Response(null, { status: bodies.length === 1 ? 503 : 204 })
+  }, async () => {
+    await request('https://api.example.com/jobs', {
+      method: 'POST',
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+      hooks: {
+        beforeRequest: [
+          (context) => { Reflect.set(context, 'body', 'unconfigured payload') },
+          (context) => { assert.equal(context.body, undefined) },
+        ],
+      },
+    })
+  })
+  assert.deepEqual(bodies, [null, null])
+})
+
 test('beforeRequest hooks run in client-then-request order', async () => {
   const originalFetch = globalThis.fetch
   const steps: string[] = []

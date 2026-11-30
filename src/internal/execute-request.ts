@@ -26,6 +26,7 @@ import {
   createBeforeRequestContext,
   createBeforeRequestContextFromSnapshot,
   snapshotBeforeRequestContext,
+  type BeforeRequestContextSnapshot,
   type ExecutionBeforeRequestContext,
 } from './normalize-request.js'
 import { normalizeOnErrorHooks } from './hooks.js'
@@ -53,23 +54,25 @@ export async function executeRequest<T = unknown>(
 ): Promise<T | Response | string | Blob | ArrayBuffer | undefined> {
   // Determine retry bounds from a normalized first pass, then rebuild the
   // full execution context per attempt so hook mutations do not leak across retries.
-  let initialContext: ExecutionBeforeRequestContext
+  let initialContext: ExecutionBeforeRequestContext | undefined
+  let contextSnapshot: BeforeRequestContextSnapshot | undefined
+  let maxAttempts: number
   try {
     initialContext = createBeforeRequestContext(input, defaults, options, 1, method)
+    maxAttempts = getEffectiveRetryAttempts(
+      initialContext.normalizedOptions.method,
+      initialContext.normalizedOptions.retry,
+    )
+    if (maxAttempts > 1) {
+      contextSnapshot = snapshotBeforeRequestContext(initialContext)
+    }
   } catch (error) {
     await runOnErrorHooks({
       input,
       error,
-    }, getInitialOnErrorHooks(defaults, options))
+    }, initialContext?.normalizedOptions.hooks.onError ?? getInitialOnErrorHooks(defaults, options))
     throw error
   }
-
-  const maxAttempts = getEffectiveRetryAttempts(
-    initialContext.normalizedOptions.method,
-    initialContext.normalizedOptions.retry,
-  )
-  const contextSnapshot =
-    maxAttempts === 1 ? undefined : snapshotBeforeRequestContext(initialContext)
 
   let lastError: HttpClientError | undefined
 

@@ -10,6 +10,31 @@ import { createClient } from '../src/index.js'
 import { request } from '../src/request.js'
 import { withMockedFetch } from './helpers/mock-fetch.js'
 
+test('onError observes initial retry snapshot failures once before fetch', async () => {
+  const failure = new Error('URL snapshot failed')
+  let reads = 0
+  class FailingURL extends URL {
+    override toString(): string {
+      if (++reads > 1) throw failure
+      return super.toString()
+    }
+  }
+  const input = new FailingURL('https://api.example.com/jobs')
+  const observed: unknown[] = []
+  let fetchCalls = 0
+  await withMockedFetch(async () => {
+    fetchCalls += 1
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await assert.rejects(request(input, {
+      retry: { attempts: 2 },
+      hooks: { onError: [({ error }) => { observed.push(error) }] },
+    }), (error) => error === failure)
+  })
+  assert.deepEqual(observed, [failure])
+  assert.equal(fetchCalls, 0)
+})
+
 test('onError receives normalized failures after classification', async () => {
   const errorNames: string[] = []
 

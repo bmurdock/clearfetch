@@ -64,7 +64,7 @@ GitHub Actions `workflow_dispatch`.
 That dry-run path should verify:
 
 - lockfile validation before a lifecycle-script-free install
-- lint, test, build, and minimum-TypeScript compatibility steps
+- lint, unit and Node HTTP tests, browser-like tests, build, benchmark smoke, and TypeScript 5.0, 6.0, and 7.x declaration checks
 - dependency advisory, registry-signature, and attestation checks
 - package metadata with `npm run check:package-metadata`
 - packed artifact behavior with `npm run check:pack-smoke -- --retain`
@@ -86,8 +86,8 @@ Before the first local real-browser test, install Chromium with
 Before committing release preparation, run the local confidence bundle:
 
 ```bash
-npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org
 npm run check:lockfile
+npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org
 npm run lint
 npm test
 npm run test:node-integration
@@ -120,7 +120,7 @@ The repository should enforce the following protections on `main` and any future
 - require pull requests before merging
 - require every current `CI` job context: `workflow-lint`, `verify (18)`,
   `verify (20)`, `verify (22)`, `verify (24)`, `verify (26)`, `browser-like`,
-  `browser-real`, and `package-guardrails`
+  `browser-real`, `windows-pack-smoke`, and `package-guardrails`
 - require the `dependency-review` workflow context for pull requests
 - block force pushes
 - block branch deletion
@@ -138,7 +138,7 @@ changes. A check that runs and passes but is not required does not protect
 
 ## Tag policy
 
-Release tags should be annotated and should be signed when practical.
+Release tags must be annotated. Sign them when practical.
 
 If signed tags are not yet mandatory for every maintainer environment, they should still be treated as the target policy for official releases.
 
