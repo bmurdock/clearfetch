@@ -12,9 +12,11 @@ Run the full local benchmark (the command builds the current source first):
 npm run benchmark
 ```
 
-Use `--json` for machine-readable output, `--output <path>` to record a report,
-and `--baseline <path>` to display descriptive ratios against an earlier
-report. Baseline comparison never changes the process exit code.
+Pass harness options after npm's `--` separator. For example,
+`npm run benchmark -- --output benchmark-results/local.json` saves a report.
+Use `--json` for JSON output or `--baseline <path>` to display timing ratios
+in the human-readable report. A slower timing does not fail the command.
+A missing or invalid baseline file does.
 
 `npm run benchmark:smoke` runs every scenario with minimal sampling. CI and the
 release workflow use this mode only to prevent the harness from becoming stale;

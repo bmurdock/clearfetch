@@ -6,9 +6,8 @@ A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript
 npm install @gavoryn/clearfetch
 ```
 
-This README describes the 2.0.1 source. For changes from 1.x, see the
-[migration guide](./MIGRATION.md). Check [npm](https://www.npmjs.com/package/@gavoryn/clearfetch)
-and [GitHub Releases](https://github.com/bmurdock/clearfetch/releases) for publication status.
+For changes from 1.x or 2.x through 3.0.0, see the
+[3.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v3.0.0/MIGRATION.md).
 
 ## Why clearfetch?
 
@@ -82,7 +81,10 @@ const ordered = await api.get('/users', {
 })
 ```
 
-Use an object for ordinary query parameters. Use native `URLSearchParams` when duplicate-key ordering matters.
+Query entries are appended to any search parameters already on the URL.
+In a query object, arrays repeat the key, `undefined` omits the key, and
+`null` produces the string `"null"`. Use `URLSearchParams` to preserve an
+explicit order across duplicate keys.
 
 ### JSON request bodies
 
@@ -119,12 +121,11 @@ const api = createClient({
   baseURL: 'https://api.example.com',
 })
 
-const form = new FormData()
-form.set('avatar', fileInput.files[0])
-
-await api.post('/profile/avatar', {
-  body: form,
-})
+async function uploadAvatar(file: File) {
+  const form = new FormData()
+  form.set('avatar', file)
+  await api.post('/profile/avatar', { body: form })
+}
 ```
 
 ### Extended client defaults
@@ -157,12 +158,19 @@ also applies to URL overrides and to credentials supplied per request or by a
 hook. If the base URL has an opaque origin, clearfetch removes the listed
 headers for every destination.
 
+**Unreleased change since 3.0.0.** When `extend()` changes an established base
+origin, it removes these inherited header defaults before applying the child's
+headers. In 3.0.0, an extension inherits the parent headers even when it changes
+origins. Use a separate client for each authenticated service on that version.
+Hooks are inherited in both versions, so create a separate client if a parent
+hook supplies a service-specific credential.
+
 Clients that previously sent any of these headers to another origin must use a
 client scoped to that destination or supply the headers on a one-off
 `request()`. A client created without a `baseURL` sends headers to its
 caller-selected URL. Native fetch controls redirects and browser-managed
 credentials after handoff. See the
-[3.0 migration guide](https://github.com/bmurdock/clearfetch/blob/main/MIGRATION.md#migrate-from-2x-to-300)
+[3.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v3.0.0/MIGRATION.md#migrate-from-2x-to-300)
 for examples.
 
 ### Conservative retries
@@ -192,8 +200,10 @@ When an eligible request has attempts remaining, clearfetch retries a
 `NetworkError`. It retries HTTP responses only when their status appears in
 `retryOnStatuses`.
 
-Retries are disabled by default. When enabled, they remain intentionally
-conservative. Streaming request bodies are rejected when the request method is
+Retries are disabled by default. With `retry: {}`, GET and HEAD are eligible
+for up to three total attempts. The default retryable statuses are 429, 502,
+503, and 504. Backoff starts at 250 ms and doubles up to 2,000 ms.
+Streaming request bodies are rejected when the request method is
 eligible for multiple attempts. Retries are a convenience for bounded cases,
 not a general resilience framework.
 Retried `FormData` preserves field values and file contents, names, and media
@@ -225,6 +235,8 @@ try {
 } catch (error) {
   if (error instanceof AbortRequestError) {
     console.error('Request cancelled', error.cause)
+  } else {
+    throw error
   }
 }
 ```
@@ -232,6 +244,8 @@ try {
 ### Hooks
 
 ```ts
+import { createClient } from '@gavoryn/clearfetch'
+
 const api = createClient({
   hooks: {
     beforeRequest: [
@@ -253,9 +267,10 @@ const api = createClient({
 })
 ```
 
-`beforeRequest` hook failures, request-normalization failures, retry rebuild
-failures, and request-construction failures propagate as-is and are observable
-through `onError` before being re-thrown. Retry-backoff aborts are normalized to
+`onError` observes failures from request normalization, `beforeRequest` hooks,
+retry rebuilds, and request construction before they are re-thrown. The
+unreleased source also reports failures while taking the initial retry
+snapshot. Retry-backoff aborts are normalized to
 `AbortRequestError`, passed through `onError`, and re-thrown. Each
 `afterResponse` hook receives its own cloned `Response`, so reading the body in
 one hook does not consume the response used by another hook, normal parsing, or
@@ -267,6 +282,7 @@ hooks still observe the original normalization failure.
 Hook scope is intentionally narrow:
 
 - `beforeRequest` may mutate headers and may replace the URL with a final absolute URL
+- `beforeRequest` can inspect the prepared body, including serialized JSON. Supply payloads through the request's `body` or `json` option
 - `afterResponse` and `onError` are observational only apart from throwing
 - `context.options` is read-only hook metadata, including the query record and its arrays
 
@@ -277,8 +293,9 @@ and an observer that throws replaces the error delivered to the caller. When an
 `afterResponse` hook fails, clearfetch starts cancelling the response before
 notifying observers. Use response status and headers in those observers.
 
-Cloned `afterResponse` inspection is intended for ordinary API payloads, not
-large streaming or heavy binary workflows.
+Read the cloned body inside `afterResponse` and await the read. Clearfetch
+starts cancelling the clone when it finishes waiting for the hook. For large
+streams, use `responseType: 'raw'` and read the returned response directly.
 
 #### Safe diagnostic header logging
 
@@ -348,7 +365,7 @@ HTTP-status, and response-parsing failures. `isHttpClientError()` can identify
 the library's error types before more specific `instanceof` handling.
 
 Use `HttpError.bodyText` as the diagnostic payload. Capture is limited to
-16,384 characters and a 250 ms read budget; it may be partial or absent.
+16,384 UTF-16 code units, with a 250 ms budget for streamed reads. It may be partial or absent.
 Truncated captures include a `...[truncated]` suffix after the captured text. Use `HttpError.response`
 for status and headers, and do not assume its body remains readable.
 
@@ -397,7 +414,9 @@ unknown, the returned type includes all possible response results.
 
 ### Runtime validation
 
-TypeScript generics describe the expected response shape, but they do not validate response data at runtime.
+TypeScript generics describe the expected response shape. Validate server data
+at runtime when your application depends on that shape. This example uses Zod
+as an application dependency and treats an empty response as an error.
 
 ```ts
 import { z } from 'zod'
@@ -412,16 +431,6 @@ const api = createClient({
   baseURL: 'https://api.example.com',
 })
 
-const data: unknown = await api.get<unknown>('/users/123')
-const user = User.parse(data)
-```
-
-If you need end-to-end runtime safety, validate parsed data with a schema library such as Zod or Valibot after the request resolves.
-
-Because successful empty JSON bodies resolve as `undefined`, handle that case
-before runtime validation when an endpoint may return no content:
-
-```ts
 const data = await api.get<unknown>('/users/123')
 if (data === undefined) {
   throw new Error('Expected a response body')
@@ -433,7 +442,7 @@ const user = User.parse(data)
 
 - Non-2xx responses throw `HttpError`.
 - `ParseError.bodyText` capture is also bounded and may be truncated for very large invalid JSON payloads.
-- In JSON mode, successful empty bodies resolve as `T | undefined`.
+- In JSON mode, a successful response with an empty body resolves to `undefined`. A nonempty body goes through the configured JSON parser.
 - No default timeout is applied. Requests run until completion or external abort unless `timeout` is configured.
 - Timeout and retry-delay values may not exceed `2,147,483,647` milliseconds, the maximum reliable platform timer delay.
 - After the timeout window starts, expiration remains authoritative through `afterResponse` hooks and response parsing.
@@ -468,8 +477,8 @@ const user = User.parse(data)
 - Timeout windows start after `beforeRequest` hooks complete.
 - Retry backoff waits do not consume per-attempt timeout windows.
 - If `beforeRequest` replaces `context.url`, that replacement is final. Previously resolved `baseURL` and query parameters are not reapplied to the replacement URL.
-- Hook metadata includes `context.options.attempt` and `context.options.maxAttempts`. Non-retried requests report attempt `1` and max attempts `1`.
-- When `query` serializes to a non-empty string, hook metadata includes `context.options.queryString` without a leading `?`. Existing search parameters from the input URL remain visible on `context.url`.
+- `context.options.attempt` starts at 1. `maxAttempts` is the limit for that method, even when the first attempt succeeds. Disabled retries and methods excluded from the policy have a limit of 1.
+- `context.options.queryString` contains the nonempty serialized `query` option without a leading `?`. An object query also has a read-only `context.options.query` record. In `beforeRequest`, `context.url` includes the input URL's existing parameters and the appended query.
 - Query values are snapshotted once during normalization so retry and hook metadata do not re-read caller-owned accessors.
 
 ## Important limitations by design
@@ -499,19 +508,20 @@ Node.js releases do not receive upstream security fixes.
 
 - The package includes no built-in telemetry.
 - The package performs no hidden network activity beyond the caller's request.
-- Vulnerability reports should follow the policy in [SECURITY.md](./SECURITY.md).
+- Report suspected vulnerabilities through the [security policy](https://github.com/bmurdock/clearfetch/security/policy).
 
 ## Release and CI
 
 CI checks the declared Node.js matrix, native HTTP integration, browser-like
 and real-Chromium behavior, and TypeScript 5.0, 6.0, and 7.x declarations. It
 also checks workflows, dependency origins, signatures, advisories, and package
-contents. Future TypeScript major versions require explicit validation.
+contents. The unreleased CI configuration also runs the packaging checks on
+Windows with Node.js 24. Future TypeScript major versions require explicit validation.
 
 Releases publish the exact smoke-tested tarball through GitHub Actions trusted
 publishing, verify npm integrity and provenance, and create the GitHub Release
 in a separate job. Manual workflow dispatch provides non-publishing validation.
-See [the release policy](./RELEASE.md) for prerequisites, controls, commands,
+See [the release policy](https://github.com/bmurdock/clearfetch/blob/main/RELEASE.md) for prerequisites, controls, commands,
 and recovery procedures. Local verification does not establish publication.
 
 ## Package surface
@@ -521,7 +531,7 @@ The public package surface is intentionally narrow:
 - the root export provides the supported runtime API and public types
 - internal implementation modules are not part of the supported import contract
 - `NormalizedRequestOptions` is no longer exported in 2.0.0; use `RequestOptions`, `ClientDefaults`, or `HookRequestOptions` for the corresponding public boundary
-- the package includes no lifecycle scripts and is intended to publish only built `dist/` artifacts
+- the npm tarball contains the built files in `dist/`, the package manifest, README, and license. The package defines no lifecycle scripts
 - JavaScript source maps remain available for mapped stack traces; declaration maps are omitted because TypeScript source files are not shipped
 - unused internal declarations and empty JavaScript stubs for type-only modules are excluded from the tarball; the full development build is retained
 - packed-artifact checks verify public declarations with TypeScript 5, 6, and 7 and require valid source maps for shipped runtime modules
@@ -529,11 +539,11 @@ The public package surface is intentionally narrow:
 
 ## Development
 
-- `npm ci --ignore-scripts --registry=https://registry.npmjs.org`: install locked development dependencies without lifecycle scripts
+- `npm run check:lockfile`: validate the public registry origin, integrity, development-only scope, and reviewed install-script allowlist before installing dependencies
+- `npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org`: install locked development dependencies with lifecycle scripts disabled
 - `npm run build`: compile the package into `dist/`
 - `npm run benchmark`: run the dependency-free local performance harness without enforcing timing thresholds
 - `npm run benchmark:smoke`: run every benchmark scenario with minimal sampling to verify the harness
-- `npm run check:lockfile`: validate lockfile origins, integrity, development-only scope, and the reviewed install-script allowlist
 - `npm run check:dependency-audit`: fail on moderate-or-higher known dependency advisories
 - `npm run check:dependency-signatures`: verify installed-package registry signatures and attestations
 - `npm run check:package-metadata`: validate publish metadata and zero-runtime-dependency posture
@@ -557,4 +567,5 @@ for recording and comparison guidance.
 `clearfetch` is published as `@gavoryn/clearfetch`. The `main` branch may be
 ahead of the latest npm package until a matching release tag runs the Release
 workflow. Check npm and GitHub Releases for the currently published version.
-Project goals and behavior are documented in `PURPOSE.md` and `DESIGN.md`.
+See the [project goals](https://github.com/bmurdock/clearfetch/blob/main/PURPOSE.md)
+and [design contract](https://github.com/bmurdock/clearfetch/blob/main/DESIGN.md) for more detail.

@@ -11,7 +11,8 @@ Thanks for the interest in improving `clearfetch`.
 
 ## Development
 
-- `npm ci --ignore-scripts --registry=https://registry.npmjs.org`
+- `npm run check:lockfile` before installing dependencies
+- `npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org`
 - `npm run lint`
 - `npm test`
 - `npm run test:node-integration`
@@ -21,7 +22,6 @@ Thanks for the interest in improving `clearfetch`.
 - `npm run test:browser-real`
 - `npm run test:types-compat`
 - `npm run build`
-- `npm run check:lockfile`
 - `npm run check:package-metadata`
 - `npm run check:pack-smoke`
 - for release-path changes, retain the artifact with `npm run check:pack-smoke -- --retain`,

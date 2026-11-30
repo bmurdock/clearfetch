@@ -309,21 +309,13 @@ This distinction is important for correctness, observability, and developer ergo
 
 The request lifecycle is defined as follows:
 
-1. Merge client defaults and request-level options
-2. Validate the resulting configuration
-3. Resolve the final URL
-4. Build final headers
-5. Normalize the request body
-6. Execute `beforeRequest` hooks
-7. Create the per-attempt timeout and abort signal
-8. Create the final `Request` with the composed signal
-9. Perform `fetch`
-10. Execute `afterResponse` hooks
-11. Classify non-success HTTP responses
-12. Parse the response according to `responseType`
-13. Return parsed result or raw `Response`
-14. On failure, execute `onError` hooks with the normalized or thrown failure context described below
-15. Re-throw the classified failure
+1. Merge and validate client defaults and request options, including headers.
+2. Resolve the URL and query, prepare the body, and capture a snapshot if the policy allows multiple attempts.
+3. Run the attempt's `beforeRequest` hooks.
+4. Start the attempt timeout, compose the abort signal, and build the `Request`. Apply the credential policy to the final URL and headers.
+5. Call `fetch`, then run `afterResponse` hooks when a response arrives.
+6. Evaluate the HTTP status. For a successful response, parse the selected mode or return the original raw `Response`.
+7. On an eligible failure with attempts remaining, wait for backoff, rebuild from the snapshot, and return to step 3. On a terminal failure, run `onError` before rejecting the request.
 
 This order is intentional and should remain stable unless there is a strong reason to change it.
 
@@ -451,6 +443,11 @@ host, or port differs from the base origin, or if the base origin is opaque.
 This applies to default, per-request, and hook-supplied headers on every
 attempt. Requests without a `baseURL` use their supplied headers. Native fetch
 handles any subsequent redirects.
+
+During `extend()`, the parent origin governs inheritance of sensitive header
+defaults. Remove those headers when crossing origins, then apply explicit child
+headers. Hook inheritance follows the usual parent-then-child order. The
+child's base origin governs the final request check.
 
 ---
 
@@ -790,11 +787,11 @@ Permitted uses:
 
 #### `onError`
 
-Runs after a failure has been classified but before it is re-thrown to the caller.
+Runs before a terminal failure is re-thrown to the caller. Intermediate failures that lead to a retry do not invoke this hook.
 
 For transport, timeout, external abort, HTTP, and parse failures, `onError` receives the normalized package error after classification has occurred. This includes external aborts that occur during retry backoff.
 
-For hook failures and request-construction failures, `onError` receives the error as thrown. This preserves the package's explicit-failure posture without wrapping consumer hook bugs or configuration failures as misleading network-layer errors.
+For failures in request normalization, retry snapshot creation or rebuilding, and request construction, `onError` receives the error as thrown. Consumer hook failures also propagate as thrown unless cancellation wins during the hook.
 
 Permitted uses:
 
@@ -841,6 +838,7 @@ In particular:
 
 - hooks may mutate headers
 - hooks may replace the URL
+- request construction and retry snapshots use the internally prepared body
 - hooks may not mutate normalized execution options directly
 - `afterResponse` and `onError` are observational-only apart from throwing
 - hook metadata exposed through `context.options` is read-only and must not act as a hidden mutation surface
@@ -931,15 +929,13 @@ This is simpler to implement and reason about. If a future version introduces to
 
 Retry behavior should be visible to hook contexts where practical so consuming applications can log and understand repeated attempts.
 
-Hooks expose the current attempt through `context.options.attempt` and the effective attempt ceiling after method eligibility through `context.options.maxAttempts`. When the request `query` option serializes to a non-empty string, hooks also receive `context.options.queryString` without a leading `?`; URL search parameters already present in the input remain visible through `context.url`. Applications own any logging, metrics, or tracing behavior built from that metadata.
+Attempt metadata exposes the current attempt through `context.options.attempt` and the limit for the method through `context.options.maxAttempts`. A nonempty serialized `query` option appears in `context.options.queryString` without a leading `?`. The resolved URL, including preexisting search parameters, is available as `context.url` in `beforeRequest` and as `context.request.url` in `afterResponse`. Early failures can reach `onError` before request or attempt metadata is available.
 
 ### Retry classification
 
-Retry decisions are based only on:
-
-- request method
-- normalized failure type
-- HTTP status code
+Retries require an enabled policy, an eligible method, and a remaining attempt.
+An eligible `NetworkError` can be retried. An HTTP response is retryable only
+when its status is in the policy's retryable status list.
 
 Response bodies are not inspected for retry classification.
 
@@ -1026,12 +1022,16 @@ Generic response typing is consumer-directed, not runtime-validated.
 For example:
 
 ```ts
+import { createClient } from '@gavoryn/clearfetch'
+
+type User = { id: string }
+const client = createClient({ baseURL: 'https://api.example.com' })
 const user = await client.get<User>('/users/123')
 ```
 
-This means “treat the parsed response as `User`,” not “the library has validated that the server returned a `User`.”
-
-The documentation should be explicit about this distinction.
+The inferred result is `User | undefined`. JSON mode returns `undefined`
+for an empty body. The caller must validate a nonempty value if it needs
+a runtime guarantee about the `id` field.
 
 ### Client response modes
 
@@ -1150,7 +1150,7 @@ The following invariants are part of the design contract.
 * client hooks run before request hooks
 * hooks run in definition order
 * hook failures are not swallowed
-* `onError` runs after failure classification and before re-throw
+* `onError` observes the terminal normalized or original error before re-throw
 * retry-backoff aborts run through `onError` exactly once
 * hook and request-construction failures are surfaced as thrown
 

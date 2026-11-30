@@ -3,8 +3,7 @@
 ## Supported runtimes
 
 Package compatibility starts at Node.js `18.x`, as declared in `package.json`.
-Security support is narrower and applies only when clearfetch is used on a
-Node.js release line that is still supported by the Node.js project:
+Security support covers these environments:
 
 - upstream-supported Node.js release lines
 - modern browsers with native `fetch`, `Request`, `Response`, `Headers`, `URL`, and `AbortController`
@@ -53,7 +52,11 @@ This package is intentionally designed to reduce attack surface:
 These choices reduce risk, but they do not eliminate the need for careful review, secure release practices, and responsible disclosure.
 
 For a client with a `baseURL`, clearfetch scopes its built-in sensitive headers
-to that origin on the final request passed to fetch. Native fetch handles
+to that client's origin on the final request passed to fetch. In 3.0.0,
+changing the origin with `extend()` carries the parent's header defaults to
+the child. Use separate clients for separate authenticated services. The
+unreleased source drops inherited sensitive header defaults across origins.
+Authentication hooks still run on child clients. Native fetch handles
 redirects and browser-managed credentials. Applications own destination
 validation and the handling of custom credential headers. See
 [extended client defaults](./README.md#extended-client-defaults).

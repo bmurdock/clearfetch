@@ -1,5 +1,24 @@
 # Migration guide
 
+## Changes since 3.0.0 (unreleased)
+
+If you extend an authenticated client with a different base origin, supply
+the destination's credentials in the child's `headers`. Clearfetch drops
+inherited sensitive header defaults when the scheme, host, or effective port
+changes. A path change on the same origin preserves those headers.
+
+Check inherited `beforeRequest` hooks separately. A hook that adds an
+authorization header still runs on the child. If that hook carries a
+service-specific credential, create a separate client for the new service.
+
+Supply request bodies through the `body` or `json` option. Code that assigned
+to a previously absent `context.body` in a JavaScript hook must move that
+assignment to the request options. The hook property is now read-only for
+bodyless requests as well.
+
+An initial retry snapshot can fail before the first fetch. Registered
+`onError` hooks now observe that failure once before the request rejects.
+
 ## Migrate from 2.x to 3.0.0
 
 ### Scope credentials to their destination
