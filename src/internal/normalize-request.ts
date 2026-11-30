@@ -27,7 +27,7 @@ import {
   REQUEST_METHODS,
   normalizeRetry,
 } from './retry-policy.js'
-import { SENSITIVE_HEADER_NAMES } from './sensitive-headers.js'
+import { canForwardSensitiveHeaders, removeSensitiveHeaders } from './sensitive-headers.js'
 import { MAX_TIMER_DELAY_MS } from './timeout-controller.js'
 
 const RESPONSE_TYPES = new Set<ResponseType>([
@@ -71,15 +71,14 @@ export function createBeforeRequestContext(
     normalized.retry,
   )
   validateRetryableBody(resolvedBody, maxAttempts)
-  const body =
-    maxAttempts === 1 || resolvedBody === undefined
-      ? resolvedBody
-      : snapshotRequestBody(resolvedBody)
+  delete normalized.json
+  if (resolvedBody !== undefined) {
+    normalized.body = maxAttempts === 1 ? resolvedBody : snapshotRequestBody(resolvedBody)
+  }
 
   return createExecutionBeforeRequestContext({
     attempt,
     baseOrigin: base?.origin,
-    body,
     input,
     normalized,
     queryString,
@@ -93,14 +92,8 @@ export function snapshotBeforeRequestContext(
   const { hookContext } = context
   const options = cloneNormalizedRequestOptions(context.normalizedOptions)
 
-  delete options.json
-  if (hookContext.body !== undefined) {
-    options.body =
-      options.hooks.beforeRequest.length === 0
-        ? hookContext.body
-        : snapshotRequestBody(hookContext.body)
-  } else {
-    delete options.body
+  if (options.body !== undefined && options.hooks.beforeRequest.length > 0) {
+    options.body = snapshotRequestBody(options.body)
   }
 
   const snapshot: BeforeRequestContextSnapshot = {
@@ -132,7 +125,6 @@ export function createBeforeRequestContextFromSnapshot(
   return createExecutionBeforeRequestContext({
     attempt,
     baseOrigin: snapshot.baseOrigin,
-    body: normalized.body,
     input: cloneRequestInput(snapshot.input),
     normalized,
     queryString: snapshot.queryString ?? '',
@@ -143,13 +135,12 @@ export function createBeforeRequestContextFromSnapshot(
 function createExecutionBeforeRequestContext(params: {
   attempt: number
   baseOrigin: string | undefined
-  body: BodyInit | null | undefined
   input: string | URL
   normalized: NormalizedRequestOptions
   queryString: string
   url: URL
 }): ExecutionBeforeRequestContext {
-  const { attempt, baseOrigin, body, input, normalized, queryString, url } = params
+  const { attempt, baseOrigin, input, normalized, queryString, url } = params
   const maxAttempts = getEffectiveRetryAttempts(
     normalized.method,
     normalized.retry,
@@ -167,16 +158,12 @@ function createExecutionBeforeRequestContext(params: {
     options: optionsView,
   }
 
-  if (body !== undefined) {
-    // `body` remains readable to hooks, while execution keeps normalized
-    // behavior in the separate internal context record.
-    Object.defineProperty(hookContext, 'body', {
-      configurable: false,
-      enumerable: true,
-      value: body,
-      writable: false,
-    })
-  }
+  Object.defineProperty(hookContext, 'body', {
+    configurable: false,
+    enumerable: normalized.body !== undefined,
+    value: normalized.body,
+    writable: false,
+  })
 
   Object.defineProperty(hookContext, 'options', {
     configurable: false,
@@ -225,10 +212,6 @@ function cloneNormalizedRequestOptions(
     snapshot.body = options.body
   }
 
-  if (Object.hasOwn(options, 'json')) {
-    snapshot.json = options.json
-  }
-
   if (options.timeout !== undefined) {
     snapshot.timeout = options.timeout
   }
@@ -252,11 +235,9 @@ export function buildRequestFromContext(
 
   const requestURL = normalizeBeforeRequestURL(hookContext.url)
   let headers = hookContext.headers
-  if (baseOrigin !== undefined && (baseOrigin === 'null' || requestURL.origin !== baseOrigin)) {
+  if (!canForwardSensitiveHeaders(baseOrigin, requestURL.origin)) {
     headers = createHeaders(headers)
-    for (const name of SENSITIVE_HEADER_NAMES) {
-      headers.delete(name)
-    }
+    removeSensitiveHeaders(headers)
   }
 
   const init: RequestInit = {
@@ -264,9 +245,9 @@ export function buildRequestFromContext(
     headers,
   }
 
-  if (hookContext.body !== undefined) {
-    init.body = hookContext.body
-    if (isReadableStream(hookContext.body)) {
+  if (normalizedOptions.body !== undefined) {
+    init.body = normalizedOptions.body
+    if (isReadableStream(normalizedOptions.body)) {
       Object.assign(init, { duplex: 'half' as const })
     }
   }

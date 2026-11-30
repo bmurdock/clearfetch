@@ -17,6 +17,7 @@ import {
   toAbsoluteURL,
 } from './normalize-request.js'
 import { normalizeRetry } from './retry-policy.js'
+import { canForwardSensitiveHeaders, removeSensitiveHeaders } from './sensitive-headers.js'
 
 export function mergeClientDefaults(
   parent: ClientDefaults,
@@ -70,7 +71,7 @@ export function snapshotClientDefaults(defaults: ClientDefaults): ClientDefaults
   validateNullDefaultValues(defaults)
   const snapshot: ClientDefaults = {}
 
-  snapshotBaseURL(snapshot, defaults)
+  snapshotBaseURL(snapshot, defaults.baseURL)
   snapshotHeaders(snapshot, defaults)
   snapshotScalarDefaults(snapshot, defaults)
   snapshotRetryDefaults(snapshot, defaults)
@@ -85,10 +86,7 @@ function mergeScalarDefaults(
   parent: ClientDefaults,
   child: ClientDefaults,
 ): void {
-  const baseURL = child.baseURL ?? parent.baseURL
-  if (baseURL !== undefined) {
-    merged.baseURL = baseURL
-  }
+  snapshotBaseURL(merged, child.baseURL ?? parent.baseURL)
 
   const timeout = child.timeout ?? parent.timeout
   if (timeout !== undefined) {
@@ -117,6 +115,13 @@ function mergeHeaderDefaults(
   child: ClientDefaults,
 ): void {
   const headers = createHeaders(parent.headers)
+  if (
+    parent.baseURL !== undefined &&
+    merged.baseURL !== undefined &&
+    !canForwardSensitiveHeaders(new URL(parent.baseURL).origin, new URL(merged.baseURL).origin)
+  ) {
+    removeSensitiveHeaders(headers)
+  }
   const childHeaders = createHeaders(child.headers)
   for (const [key, value] of childHeaders.entries()) {
     headers.set(key, value)
@@ -140,22 +145,13 @@ function mergeHookDefaults(
 
 function snapshotBaseURL(
   snapshot: ClientDefaults,
-  defaults: ClientDefaults,
+  baseURL: ClientDefaults['baseURL'],
 ): void {
-  if (defaults.baseURL === undefined) {
+  if (baseURL === undefined) {
     return
   }
-
-  if (typeof defaults.baseURL === 'string') {
-    toAbsoluteURL(defaults.baseURL, '`baseURL` must be a string or URL')
-    snapshot.baseURL = defaults.baseURL
-    return
-  }
-
-  snapshot.baseURL = toAbsoluteURL(
-    defaults.baseURL,
-    '`baseURL` must be a string or URL',
-  )
+  const url = toAbsoluteURL(baseURL, '`baseURL` must be a string or URL')
+  snapshot.baseURL = typeof baseURL === 'string' ? baseURL : url
 }
 
 function snapshotHeaders(
