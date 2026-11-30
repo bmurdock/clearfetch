@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 const rootDir = process.cwd()
+const npmCliPath = process.platform === 'win32' ? resolveWindowsNpmCliPath() : undefined
 const compilerPaths = [
   'typescript-v5/bin/tsc',
   '@typescript/typescript6/bin/tsc6',
@@ -27,8 +28,7 @@ const packageName = '@gavoryn/clearfetch'
 const tempDir = await mkdtemp(path.join(os.tmpdir(), 'clearfetch-pack-'))
 
 try {
-  const { stdout } = await execFileAsync(
-    'npm',
+  const { stdout } = await runNpm(
     ['pack', '--json', '--ignore-scripts', '--pack-destination', tempDir],
     { cwd: rootDir },
   )
@@ -243,22 +243,22 @@ try {
     'utf8',
   )
 
-  await execFileAsync(
-    '/bin/bash',
-    [
-      '-lc',
-      [
-        'npm init -y >/dev/null',
-        `npm install --ignore-scripts ${shellEscape(tarballPath)} >/dev/null`,
-        'node smoke-import.mjs',
-        'node smoke-subpath.mjs',
-        ...compilerPaths.map((compiler) =>
-          `${shellEscape(process.execPath)} ${shellEscape(compiler)} -p tsconfig.json`,
-        ),
-      ].join(' && '),
-    ],
+  await writeFile(
+    path.join(tempDir, 'package.json'),
+    JSON.stringify({ private: true }),
+    'utf8',
+  )
+  await runNpm(
+    ['install', '--ignore-scripts', tarballPath],
     { cwd: tempDir },
   )
+  await execFileAsync(process.execPath, ['smoke-import.mjs'], { cwd: tempDir })
+  await execFileAsync(process.execPath, ['smoke-subpath.mjs'], { cwd: tempDir })
+  for (const compiler of compilerPaths) {
+    await execFileAsync(process.execPath, [compiler, '-p', 'tsconfig.json'], {
+      cwd: tempDir,
+    })
+  }
 
   await assertPackedSourceMaps(
     packResult.files,
@@ -387,6 +387,37 @@ function assertPackedSize(packResult) {
   }
 }
 
-function shellEscape(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`
+function runNpm(args, options) {
+  if (process.platform !== 'win32') {
+    return execFileAsync('npm', args, options)
+  }
+
+  return execFileAsync(process.execPath, [npmCliPath, ...args], options)
+}
+
+function resolveWindowsNpmCliPath() {
+  const executableDir = path.dirname(process.execPath)
+  const candidates = [
+    isNpmCliPath(process.env.npm_execpath) ? process.env.npm_execpath : undefined,
+    path.join(executableDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]
+  const npmCliPath = candidates.find(
+    (candidate) => typeof candidate === 'string' && existsSync(candidate),
+  )
+
+  if (npmCliPath === undefined) {
+    throw new Error(
+      'Could not locate npm-cli.js. Run this script through npm or use a Node installation that includes npm.',
+    )
+  }
+
+  return npmCliPath
+}
+
+function isNpmCliPath(candidate) {
+  return (
+    typeof candidate === 'string' &&
+    path.basename(candidate) === 'npm-cli.js' &&
+    candidate.includes(`${path.sep}npm${path.sep}bin${path.sep}`)
+  )
 }
