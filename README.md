@@ -6,8 +6,8 @@ A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript
 npm install @gavoryn/clearfetch
 ```
 
-For changes from 1.x or 2.x through 3.0.0, see the
-[3.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v3.0.0/MIGRATION.md).
+For upgrade steps from 1.x, 2.x, or 3.x, see the
+[4.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v4.0.0/MIGRATION.md).
 
 ## Why clearfetch?
 
@@ -158,7 +158,7 @@ also applies to URL overrides and to credentials supplied per request or by a
 hook. If the base URL has an opaque origin, clearfetch removes the listed
 headers for every destination.
 
-**Unreleased change since 3.0.0.** When `extend()` changes an established base
+**Changed in 4.0.0.** When `extend()` changes an established base
 origin, it removes these inherited header defaults before applying the child's
 headers. In 3.0.0, an extension inherits the parent headers even when it changes
 origins. Use a separate client for each authenticated service on that version.
@@ -268,8 +268,8 @@ const api = createClient({
 ```
 
 `onError` observes failures from request normalization, `beforeRequest` hooks,
-retry rebuilds, and request construction before they are re-thrown. The
-unreleased source also reports failures while taking the initial retry
+retry rebuilds, and request construction before they are re-thrown. Version
+4.0.0 also reports failures while taking the initial retry
 snapshot. Retry-backoff aborts are normalized to
 `AbortRequestError`, passed through `onError`, and re-thrown. Each
 `afterResponse` hook receives its own cloned `Response`, so reading the body in
@@ -515,7 +515,7 @@ Node.js releases do not receive upstream security fixes.
 CI checks the declared Node.js matrix, native HTTP integration, browser-like
 and real-Chromium behavior, and TypeScript 5.0, 6.0, and 7.x declarations. It
 also checks workflows, dependency origins, signatures, advisories, and package
-contents. The unreleased CI configuration also runs the packaging checks on
+contents. CI also runs the packaging checks on
 Windows with Node.js 24. Future TypeScript major versions require explicit validation.
 
 Releases publish the exact smoke-tested tarball through GitHub Actions trusted

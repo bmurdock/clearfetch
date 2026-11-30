@@ -1,6 +1,6 @@
 # Migration guide
 
-## Changes since 3.0.0 (unreleased)
+## Migrate from 3.x to 4.0.0
 
 If you extend an authenticated client with a different base origin, supply
 the destination's credentials in the child's `headers`. Clearfetch drops

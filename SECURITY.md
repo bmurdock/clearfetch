@@ -54,8 +54,8 @@ These choices reduce risk, but they do not eliminate the need for careful review
 For a client with a `baseURL`, clearfetch scopes its built-in sensitive headers
 to that client's origin on the final request passed to fetch. In 3.0.0,
 changing the origin with `extend()` carries the parent's header defaults to
-the child. Use separate clients for separate authenticated services. The
-unreleased source drops inherited sensitive header defaults across origins.
+the child. Use separate clients for separate authenticated services. Version
+4.0.0 drops inherited sensitive header defaults across origins.
 Authentication hooks still run on child clients. Native fetch handles
 redirects and browser-managed credentials. Applications own destination
 validation and the handling of custom credential headers. See
