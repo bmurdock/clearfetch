@@ -521,7 +521,7 @@ The `json` option exists to reduce boilerplate for the most common request-body 
 Rules:
 
 - `json` and `body` are mutually exclusive
-- when `json` is provided, the package serializes it with `JSON.stringify`
+- when `json` is provided, including through a prototype getter, the package serializes it with `JSON.stringify`
 - if `Content-Type` is not already set, it is set to `application/json`
 - values for which `JSON.stringify` returns `undefined` or throws `TypeError` fail with `ConfigError` before network execution; other caller-owned exceptions encountered during serialization, including from `toJSON` or property access, propagate as-is
 
@@ -778,6 +778,11 @@ Runs immediately after a response is received and before success parsing is retu
 
 Each `afterResponse` hook receives its own clone of the raw `Response`,
 including non-2xx responses that may later be classified as `HttpError`.
+A hook sampling a prefix should release the reader lock and return. Awaiting
+cancellation of a cloned stream can wait for the original branch, blocking
+the hook that must finish before the original is consumed. Clearfetch starts
+clone cancellation without awaiting it. During hook cancellation, it starts
+cancelling the original branch before aborting the native fetch.
 
 Permitted uses:
 

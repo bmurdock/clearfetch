@@ -5,8 +5,9 @@ export function snapshotRequestBody(body: BodyInit | null): BodyInit | null {
     return body
   }
 
-  if (isURLSearchParams(body)) {
-    return new URLSearchParams(URLSearchParams.prototype.toString.call(body))
+  const search = serializeSearchParams(body)
+  if (search !== undefined) {
+    return new URLSearchParams(search)
   }
 
   if (ArrayBuffer.isView(body)) {
@@ -26,18 +27,13 @@ export function snapshotRequestBody(body: BodyInit | null): BodyInit | null {
   return body
 }
 
-export function isURLSearchParams(
-  value: unknown,
-): value is URLSearchParams {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-
+// The native method checks the brand across realms and serializes in one pass.
+export function serializeSearchParams(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
   try {
-    URLSearchParams.prototype.toString.call(value)
-    return true
+    return URLSearchParams.prototype.toString.call(value)
   } catch {
-    return false
+    return undefined
   }
 }
 

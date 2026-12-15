@@ -293,58 +293,29 @@ test('parseResponse cancels original error body after truncating diagnostics', a
   assert.equal(cancelCalls, 1)
 })
 
-test('parseResponse truncates and cancels an error body that stalls at the diagnostic cap', async () => {
+test('parseResponse cancels at the diagnostic cap without requesting another chunk', {
+  timeout: 1_000,
+}, async () => {
+  let pulls = 0
   let cancelCalls = 0
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
-  const response = new Response(
-    new ReadableStream({
-      start(streamController) {
-        controller = streamController
-        streamController.enqueue(new Uint8Array(16_384))
-      },
-      cancel() {
-        cancelCalls += 1
-      },
-    }),
-    {
-      status: 500,
-      statusText: 'Internal Server Error',
+  const prefix = 'x'.repeat(16_384)
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      // Leave a second read pending so the fallback deadline could mask an off-by-one.
+      if (++pulls === 1) controller.enqueue(new TextEncoder().encode(prefix))
     },
+    cancel() { cancelCalls += 1 },
+  }, { highWaterMark: 0 })
+
+  await assert.rejects(
+    parseResponse({
+      response: new Response(body, { status: 500 }),
+      responseType: 'text',
+      parseJson: JSON.parse,
+    }),
+    (error) => error instanceof HttpError && error.bodyText === prefix + '...[truncated]',
   )
-
-  const parsePromise = parseResponse({
-    response,
-    responseType: 'text',
-    parseJson: JSON.parse,
-  })
-
-  let timeoutId: ReturnType<typeof setTimeout> | undefined
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      controller?.close()
-      reject(
-        new Error(
-          'parseResponse did not settle after reaching the diagnostic cap',
-        ),
-      )
-    }, 500)
-  })
-
-  try {
-    await assert.rejects(
-      () => Promise.race([parsePromise, timeoutPromise]),
-      (error) =>
-        error instanceof HttpError &&
-        typeof error.bodyText === 'string' &&
-        error.bodyText.endsWith('...[truncated]'),
-    )
-  } finally {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId)
-    }
-    await parsePromise.catch(() => undefined)
-  }
-
+  assert.equal(pulls, 1)
   assert.equal(cancelCalls, 1)
 })
 

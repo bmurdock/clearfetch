@@ -3,13 +3,16 @@ import test from 'node:test'
 
 import { HttpError } from '../src/errors.js'
 import { request } from '../src/request.js'
-import {
-  withMockedFetch,
-  withPatchedResponseMethod,
-} from './helpers/mock-fetch.js'
-import { trackOriginalResponseBodyCancellation } from './helpers/response-body.js'
+import { withMockedFetch } from './helpers/mock-fetch.js'
+import { trackResponseBodyCancellation } from './helpers/response-body.js'
 
-test('retries use configured methods and statuses with bounded backoff', async () => {
+test('retries use configured methods and statuses with bounded backoff', async (t) => {
+  const delays: number[] = []
+  const schedule = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number) => {
+    delays.push(delay)
+    return schedule(callback, 0)
+  })
   const originalFetch = globalThis.fetch
   let attempts = 0
   const lifecycleEvents: string[] = []
@@ -18,7 +21,7 @@ test('retries use configured methods and statuses with bounded backoff', async (
     attempts += 1
     lifecycleEvents.push(`fetch-${attempts}`)
 
-    if (attempts < 3) {
+    if (attempts < 4) {
       return new Response('retry', {
         status: 503,
         statusText: 'Service Unavailable',
@@ -38,9 +41,9 @@ test('retries use configured methods and statuses with bounded backoff', async (
         ],
       },
       retry: {
-        attempts: 3,
-        backoffMs: 1,
-        maxBackoffMs: 2,
+        attempts: 4,
+        backoffMs: 100,
+        maxBackoffMs: 250,
         multiplier: 2,
         retryOnStatuses: [503],
         retryOnMethods: ['GET'],
@@ -48,13 +51,15 @@ test('retries use configured methods and statuses with bounded backoff', async (
     })
 
     assert.deepEqual(result, { ok: true })
-    assert.equal(attempts, 3)
+    assert.deepEqual(delays, [100, 200, 250])
     assert.deepEqual(lifecycleEvents, [
       'fetch-1',
       'hook-503',
       'fetch-2',
       'hook-503',
       'fetch-3',
+      'hook-503',
+      'fetch-4',
       'hook-200',
     ])
   } finally {
@@ -400,62 +405,42 @@ test('retry attempts isolate mutable raw bodies from prior hook mutations', asyn
   }
 })
 
-test('retryable HTTP responses do not read body text before retrying', async () => {
-  const originalText = Response.prototype.text
+test('retrying cancels the failed response without reading any body bytes', async () => {
+  let pulls = 0
+  let cancellations = 0
   let attempts = 0
-  let textCalls = 0
-
-  const fetchImpl: typeof fetch = async () => {
-    attempts += 1
-
-    if (attempts < 3) {
-      return new Response('retry body should not be read', {
-        status: 503,
-        statusText: 'Service Unavailable',
-      })
-    }
-
-    return new Response(JSON.stringify({ ok: true }))
-  }
-
-  await withPatchedResponseMethod(
-    'text',
-    function textWithCount(this: Response): Promise<string> {
-      textCalls += 1
-      return originalText.call(this)
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(new TextEncoder().encode('unavailable'))
+      controller.close()
     },
-    () =>
-      withMockedFetch(fetchImpl, async () => {
-        const result = await request<{ ok: boolean }>(
-          'https://api.example.com/users',
-          {
-            retry: {
-              attempts: 3,
-              backoffMs: 1,
-              maxBackoffMs: 1,
-              multiplier: 1,
-              retryOnStatuses: [503],
-              retryOnMethods: ['GET'],
-            },
-          },
-        )
+    cancel() { cancellations += 1 },
+  }, { highWaterMark: 0 })
 
-        assert.deepEqual(result, { ok: true })
-        assert.equal(attempts, 3)
-        assert.equal(textCalls, 1)
-      }),
-  )
+  await withMockedFetch(async () => ++attempts === 1
+    ? new Response(body, { status: 503 })
+    : new Response('ok'), async () => {
+    const result = await request('https://example.test/', {
+      responseType: 'text',
+      retry: { attempts: 2, backoffMs: 0 },
+    })
+    assert.equal(result, 'ok')
+  })
+  assert.equal(attempts, 2)
+  assert.equal(pulls, 0)
+  assert.equal(cancellations, 1)
 })
 
 test('retryable HTTP responses cancel bodies after observational response hooks', async () => {
   let attempts = 0
-  let bodyCancelCalls = 0
+  const cancelled: string[] = []
 
   const fetchImpl: typeof fetch = async () => {
     attempts += 1
 
     if (attempts === 1) {
-      return trackOriginalResponseBodyCancellation(new Response(new ReadableStream({
+      return trackResponseBodyCancellation(new Response(new ReadableStream({
         start(controller) {
           controller.enqueue(new TextEncoder().encode('retry'))
           controller.close()
@@ -463,8 +448,8 @@ test('retryable HTTP responses cancel bodies after observational response hooks'
       }), {
         status: 503,
         statusText: 'Service Unavailable',
-      }), () => {
-        bodyCancelCalls += 1
+      }), (branch) => {
+        cancelled.push(branch)
       })
     }
 
@@ -490,7 +475,7 @@ test('retryable HTTP responses cancel bodies after observational response hooks'
     )
 
     assert.deepEqual(result, { ok: true })
-    assert.equal(bodyCancelCalls, 1)
+    assert.deepEqual(cancelled, ['clone', 'original'])
   })
 })
 
@@ -589,4 +574,22 @@ test('retry runs for network failures when method is eligible', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('retry metadata keeps duplicate query order after caller mutation', async () => {
+  const query = new URLSearchParams('tag=one&page=2&tag=two')
+  const seen: string[] = []
+  await withMockedFetch(async () => new Response(null, { status: seen.length === 1 ? 503 : 204 }), async () => {
+    await request('https://example.test/?first=1', {
+      query,
+      hooks: { beforeRequest: [({ url, options }) => {
+        seen.push(url.search)
+        assert.equal(options.queryString, 'tag=one&page=2&tag=two')
+        assert.equal(Object.hasOwn(options, 'query'), false)
+        query.set('tag', 'changed')
+      }] },
+      retry: { attempts: 2, backoffMs: 0 },
+    })
+  })
+  assert.deepEqual(seen, Array(2).fill('?first=1&tag=one&page=2&tag=two'))
 })

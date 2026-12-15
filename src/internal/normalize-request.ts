@@ -3,6 +3,7 @@ import { ConfigError } from '../errors.js'
 import type {
   BeforeRequestContext,
   ClientDefaults,
+  Hooks,
   QueryInput,
   RequestMethod,
   RequestOptions,
@@ -16,10 +17,7 @@ import {
 } from './platform-values.js'
 import {
   applyQueryString,
-  freezeQueryInput,
-  isFrozenQueryInput,
   serializeQueryParams,
-  serializeValidatedQueryParams,
   snapshotQueryInput,
 } from './query-params.js'
 import {
@@ -51,7 +49,6 @@ export interface BeforeRequestContextSnapshot {
   input: string | URL
   url: URL
   options: NormalizedRequestOptions
-  queryString?: string
 }
 
 export function createBeforeRequestContext(
@@ -60,11 +57,11 @@ export function createBeforeRequestContext(
   options: RequestOptions = {},
   attempt = 1,
   method?: RequestMethod,
+  resolveHooks?: () => Required<Hooks>,
 ): ExecutionBeforeRequestContext {
-  const normalized = normalizeRequestOptions(defaults, options, method)
-  const queryString = serializeValidatedQueryParams(normalized.query)
+  const normalized = normalizeRequestOptions(defaults, options, method, resolveHooks)
   const base = parseBaseURL(defaults.baseURL)
-  const url = resolveRequestURLWithQueryString(input, base, queryString)
+  const url = resolveRequestURLWithQueryString(input, base, normalized.queryString ?? '')
   const resolvedBody = resolveRequestBody(normalized)
   const maxAttempts = getEffectiveRetryAttempts(
     normalized.method,
@@ -81,7 +78,6 @@ export function createBeforeRequestContext(
     baseOrigin: base?.origin,
     input,
     normalized,
-    queryString,
     url,
   })
 }
@@ -101,10 +97,6 @@ export function snapshotBeforeRequestContext(
     input: cloneRequestInput(hookContext.input),
     url: new URL(hookContext.url),
     options,
-  }
-
-  if (hookContext.options.queryString !== undefined) {
-    snapshot.queryString = hookContext.options.queryString
   }
 
   return snapshot
@@ -127,7 +119,6 @@ export function createBeforeRequestContextFromSnapshot(
     baseOrigin: snapshot.baseOrigin,
     input: cloneRequestInput(snapshot.input),
     normalized,
-    queryString: snapshot.queryString ?? '',
     url: new URL(snapshot.url),
   })
 }
@@ -137,10 +128,9 @@ function createExecutionBeforeRequestContext(params: {
   baseOrigin: string | undefined
   input: string | URL
   normalized: NormalizedRequestOptions
-  queryString: string
   url: URL
 }): ExecutionBeforeRequestContext {
-  const { attempt, baseOrigin, input, normalized, queryString, url } = params
+  const { attempt, baseOrigin, input, normalized, url } = params
   const maxAttempts = getEffectiveRetryAttempts(
     normalized.method,
     normalized.retry,
@@ -148,7 +138,6 @@ function createExecutionBeforeRequestContext(params: {
   const optionsView = createHookRequestOptions(normalized, {
     attempt,
     maxAttempts,
-    ...(queryString === '' ? {} : { queryString }),
   })
 
   const hookContext: BeforeRequestContext = {
@@ -203,9 +192,10 @@ function cloneNormalizedRequestOptions(
   }
 
   if (options.query !== undefined) {
-    snapshot.query = isFrozenQueryInput(options.query)
-      ? options.query
-      : snapshotQueryInput(options.query)
+    snapshot.query = options.query
+  }
+  if (options.queryString !== undefined) {
+    snapshot.queryString = options.queryString
   }
 
   if (options.body !== undefined) {
@@ -265,43 +255,34 @@ export function normalizeRequestOptions(
   defaults: ClientDefaults = {},
   options: RequestOptions = {},
   helperMethod?: RequestMethod,
+  resolveHooks?: () => Required<Hooks>,
 ): NormalizedRequestOptions {
   validateOptionsContainer(defaults, 'defaults')
   validateOptionsContainer(options, 'options')
 
   const rawMethod = helperMethod ?? options.method
   const method = normalizeMethod(rawMethod === undefined ? 'GET' : rawMethod)
-  const timeout = normalizeTimeout(
-    options.timeout !== undefined ? options.timeout : defaults.timeout,
-  )
-  const responseType = normalizeResponseType(
-    options.responseType !== undefined
-      ? options.responseType
-      : defaults.responseType !== undefined
-        ? defaults.responseType
-        : 'json',
-  )
+  const { timeout: requestTimeout = defaults.timeout } = options
+  const timeout = normalizeTimeout(requestTimeout)
+  const { responseType: mode = defaults.responseType } = options
+  const responseType = normalizeResponseType(mode === undefined ? 'json' : mode)
   const retry = normalizeRetry(defaults.retry, options.retry)
-  const hooks = mergeHooks(defaults.hooks, options.hooks)
-  const parseJson = normalizeParseJson(
-    options.parseJson !== undefined
-      ? options.parseJson
-      : defaults.parseJson !== undefined
-        ? defaults.parseJson
-        : DEFAULT_PARSE_JSON,
-  )
+  const hooks = resolveHooks ? resolveHooks() : mergeHooks(defaults.hooks, options.hooks)
+  const { parseJson: parser = defaults.parseJson } = options
+  const parseJson = normalizeParseJson(parser === undefined ? DEFAULT_PARSE_JSON : parser)
   const headers = mergeHeaders(defaults.headers, options.headers)
   const signal = normalizeAbortSignal(options.signal)
 
-  const hasJson = Object.hasOwn(options, 'json')
+  const hasJson = 'json' in options
+  const body = options.body
 
-  if (options.body !== undefined && hasJson) {
+  if (body !== undefined && hasJson) {
     throw new ConfigError('`body` and `json` cannot both be provided')
   }
 
   if (
     (method === 'GET' || method === 'HEAD') &&
-    (options.body !== undefined || hasJson)
+    (body !== undefined || hasJson)
   ) {
     throw new ConfigError(`\`${method}\` requests cannot include a request body`)
   }
@@ -319,12 +300,15 @@ export function normalizeRequestOptions(
     parseJson,
   }
 
-  if (options.query !== undefined) {
-    normalized.query = freezeQueryInput(snapshotQueryInput(options.query))
+  const query = options.query
+  if (query !== undefined) {
+    const prepared = snapshotQueryInput(query)
+    if (prepared.query !== undefined) normalized.query = prepared.query
+    if (prepared.queryString !== '') normalized.queryString = prepared.queryString
   }
 
-  if (options.body !== undefined) {
-    normalized.body = options.body
+  if (body !== undefined) {
+    normalized.body = body
   }
 
   if (hasJson) {
@@ -515,18 +499,22 @@ export function normalizeParseJson(
 }
 
 function resolveInputURL(input: string, base?: URL): URL {
-  try {
-    return new URL(input)
-  } catch {
-    if (base === undefined) {
-      throw new ConfigError('Relative request inputs require `baseURL`')
-    }
-
+  // Scheme-bearing inputs must be tried independently of the base. Ordinary
+  // relative paths can go straight to the platform resolver without throwing.
+  if (base === undefined || typeof input !== 'string' || input.includes(':')) {
     try {
-      return new URL(input, base)
-    } catch (cause) {
-      throw new ConfigError('Invalid request URL', cause)
+      return new URL(input)
+    } catch {
+      if (base === undefined) {
+        throw new ConfigError('Relative request inputs require `baseURL`')
+      }
     }
+  }
+
+  try {
+    return new URL(input, base)
+  } catch (cause) {
+    throw new ConfigError('Invalid request URL', cause)
   }
 }
 

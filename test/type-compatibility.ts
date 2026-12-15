@@ -87,30 +87,29 @@ const errorContext: ErrorContext = {
   error: new NetworkError('offline'),
 }
 
-const publicErrors = [
-  new ConfigError('invalid configuration'),
-  new NetworkError('offline'),
-  new ParseError({
-    response: new Response('invalid'),
-    responseType: 'json',
-  }),
-  new TimeoutError(100),
-]
-
-for (const error of publicErrors) {
-  if (!isHttpClientError(error)) {
-    throw new Error('public error was not recognized')
+function readErrorDetails(error: unknown) {
+  if (isHttpClientError(error)) {
+    const code: string = error.code
+    // @ts-expect-error a general client error need not have an HTTP status
+    error.status
+    void code
+  }
+  if (isHttpError(error)) {
+    const status: number = error.status
+    const response: Response = error.response
+    void status
+    void response
   }
 }
 
-const httpError = new HttpError({
+readErrorDetails(new ConfigError('invalid configuration'))
+readErrorDetails(new ParseError({ response: new Response('invalid'), responseType: 'json' }))
+readErrorDetails(new TimeoutError(100))
+readErrorDetails(new HttpError({
   status: 404,
   statusText: 'Not Found',
   response: new Response('missing', { status: 404 }),
-})
-if (!isHttpError(httpError)) {
-  throw new Error('HTTP error was not recognized')
-}
+}))
 
 request('https://api.example.com/items', {
   method: 'POST',

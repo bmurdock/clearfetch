@@ -251,3 +251,60 @@ function sendJson(response: ServerResponse, value: unknown): void {
   response.writeHead(200, { 'Content-Type': 'application/json' })
   response.end(JSON.stringify(value))
 }
+
+test('partial response hooks release their reader before raw handoff and recover after timeout', {
+  timeout: 10_000,
+}, async (t) => {
+  let finish: () => void = () => {}
+  const server = createServer((_request, response) => {
+    response.write('prefix')
+    finish = () => { response.end('-suffix') }
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise<void>((resolve) => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  }))
+  const address = server.address() as AddressInfo
+  const client = createClient({ baseURL: `http://127.0.0.1:${address.port}` })
+  const prefixes: string[] = []
+  const observed: unknown[] = []
+  const sample = async ({ response }: { response: Response }) => {
+    const reader = response.body!.getReader()
+    try {
+      const { value } = await reader.read()
+      prefixes.push(new TextDecoder().decode(value))
+    } finally {
+      reader.releaseLock()
+    }
+  }
+
+  // Native tee cancellation may wait for the untouched original branch.
+  // A configured attempt timeout must still interrupt a waiting hook.
+  let cancelling = false
+  await assert.rejects(client.get('/', {
+    timeout: 500,
+    hooks: {
+      afterResponse: [async ({ response }) => {
+        const reader = response.body!.getReader()
+        await reader.read()
+        cancelling = true
+        await reader.cancel()
+      }],
+      onError: [({ error }) => { observed.push(error) }],
+    },
+  }), (error) => {
+    assert.ok(error instanceof TimeoutError)
+    assert.equal(cancelling, true)
+    assert.deepEqual(observed, [error])
+    return true
+  })
+
+  const response = await client.get('/', {
+    responseType: 'raw',
+    hooks: { afterResponse: [sample, sample] },
+  })
+  assert.deepEqual(prefixes, ['prefix', 'prefix'])
+  finish()
+  assert.equal(await response.text(), 'prefix-suffix')
+})

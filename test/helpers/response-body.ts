@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict'
 
-export function trackOriginalResponseBodyCancellation(
+export function trackResponseBodyCancellation(
   response: Response,
-  onCancel: () => void,
+  onCancel: (branch: 'original' | 'clone') => void,
 ): Response {
   const clone = response.clone.bind(response)
   response.clone = () => {
     const clonedResponse = clone()
     const body = response.body
     const clonedBody = clonedResponse.body
-    assert.notEqual(body, null)
-    assert.notEqual(clonedBody, null)
-    // Observe both tee branches without awaiting Node 18 cancellation promises,
-    // which can remain pending until the sibling branch settles.
-    body!.cancel = async () => {
-      onCancel()
+    assert.ok(body)
+    assert.ok(clonedBody)
+    const cancelOriginal = body.cancel.bind(body)
+    const cancelClone = clonedBody.cancel.bind(clonedBody)
+    body.cancel = (reason) => {
+      onCancel('original')
+      return cancelOriginal(reason)
     }
-    clonedBody!.cancel = async () => {}
+    clonedBody.cancel = (reason) => {
+      onCancel('clone')
+      return cancelClone(reason)
+    }
     return clonedResponse
   }
   return response

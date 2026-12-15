@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   HttpError,
   NetworkError,
+  TimeoutError,
 } from '../src/errors.js'
 import { createClient } from '../src/index.js'
 import { request } from '../src/request.js'
@@ -11,7 +12,7 @@ import {
   withMockedFetch,
   withPatchedResponseMethod,
 } from './helpers/mock-fetch.js'
-import { trackOriginalResponseBodyCancellation } from './helpers/response-body.js'
+import { trackResponseBodyCancellation } from './helpers/response-body.js'
 
 test('a beforeRequest hook cannot supply a missing body on a retryable POST', async () => {
   const bodies: (ReadableStream | null)[] = []
@@ -77,35 +78,6 @@ test('beforeRequest hooks run in client-then-request order', async () => {
   }
 })
 
-test('afterResponse sees raw responses before HttpError classification', async () => {
-  const seenStatuses: number[] = []
-
-  await withMockedFetch(
-    async () =>
-      new Response('missing', {
-        status: 404,
-        statusText: 'Not Found',
-      }),
-    async () => {
-      const client = createClient({
-        hooks: {
-          afterResponse: [
-            async (context) => {
-              seenStatuses.push(context.response.status)
-            },
-          ],
-        },
-      })
-
-      await assert.rejects(
-        () => client.get('https://api.example.com/users'),
-        (error) => error instanceof HttpError && error.status === 404,
-      )
-
-      assert.deepEqual(seenStatuses, [404])
-    },
-  )
-})
 test('beforeRequest hooks can inspect serialized query metadata', async () => {
   const originalFetch = globalThis.fetch
   let queryString: string | undefined
@@ -247,20 +219,64 @@ test('afterResponse hook failures propagate without NetworkError wrapping', asyn
   )
 })
 
-test('afterResponse hook failures cancel the body before error observation', async () => {
-  let bodyCancelCalls = 0
+for (const mode of ['unread', 'partial', 'timeout'] as const) {
+  test(`afterResponse releases the cloned body (${mode})`, async () => {
+    const cancelled: string[] = []
+    // Node 18 may keep a transfer port open when an unread clone has queued chunks.
+    const body = mode === 'partial' ? new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'))
+        controller.enqueue(new TextEncoder().encode('second'))
+        controller.close()
+      },
+    }) : 'firstsecond'
+    const response = trackResponseBodyCancellation(new Response(body), (branch) => {
+      cancelled.push(branch)
+    })
+    await withMockedFetch(async () => response, async () => {
+      const pending = request('https://example.test/', {
+        responseType: 'text',
+        ...(mode === 'timeout' ? { timeout: 20 } : {}),
+        hooks: {
+          afterResponse: [async ({ response }) => {
+            if (mode === 'timeout') return new Promise<void>(() => {})
+            if (mode === 'partial') {
+              const reader = response.body!.getReader()
+              try {
+                assert.equal(new TextDecoder().decode((await reader.read()).value), 'first')
+              } finally {
+                reader.releaseLock()
+              }
+            }
+          }],
+        },
+      })
+      if (mode === 'timeout') {
+        await assert.rejects(pending, TimeoutError)
+        assert.ok(cancelled.includes('original'))
+        assert.equal(cancelled.filter((branch) => branch === 'clone').length, 1)
+      } else {
+        assert.equal(await pending, 'firstsecond')
+        assert.deepEqual(cancelled, ['clone'])
+      }
+    })
+  })
+}
+
+test('afterResponse hook failures cancel both bodies before error observation', async () => {
+  const cancelled: string[] = []
 
   await withMockedFetch(
     async () => {
-      return trackOriginalResponseBodyCancellation(new Response(
+      return trackResponseBodyCancellation(new Response(
         new ReadableStream({
           start(controller) {
             controller.enqueue(new TextEncoder().encode('response'))
             controller.close()
           },
         }),
-      ), () => {
-        bodyCancelCalls += 1
+      ), (branch) => {
+        cancelled.push(branch)
       })
     },
     async () => {
@@ -273,7 +289,7 @@ test('afterResponse hook failures cancel the body before error observation', asy
           ],
           onError: [({ request, response }) => {
             assert.equal(request?.signal.aborted, true)
-            assert.equal(bodyCancelCalls, 1)
+            assert.deepEqual(cancelled, ['clone', 'original'])
             assert.equal(response?.status, 200)
           }],
         },
@@ -285,7 +301,7 @@ test('afterResponse hook failures cancel the body before error observation', asy
           error instanceof Error && error.message === 'afterResponse failure',
       )
 
-      assert.equal(bodyCancelCalls, 1)
+      assert.deepEqual(cancelled, ['clone', 'original'])
     },
   )
 })
@@ -415,51 +431,45 @@ test('afterResponse cannot mutate parse behavior through context.options', async
   )
 })
 
-test('hook contexts expose consistent read-only options per failed attempt', async () => {
+test('HTTP failure hooks observe the response before classification and preserve error diagnostics', async () => {
+  const events: string[] = []
   let beforeOptions: unknown
-  let afterOptions: unknown
-  let errorOptions: unknown
+  let observedError: unknown
+  const client = createClient({
+    hooks: {
+      beforeRequest: [({ options }) => {
+        events.push('before')
+        beforeOptions = options
+        assert.ok(options !== undefined)
+        assert.ok(Object.isFrozen(options))
+      }],
+      afterResponse: [async ({ options, response }) => {
+        assert.deepEqual(options, beforeOptions)
+        assert.ok(Object.isFrozen(options))
+        events.push(`after ${response.status} ${await response.text()}`)
+      }],
+      onError: [({ options, error }) => {
+        assert.deepEqual(options, beforeOptions)
+        assert.ok(Object.isFrozen(options))
+        observedError = error
+        events.push('error')
+      }],
+    },
+  })
 
   await withMockedFetch(
-    async () =>
-      new Response('missing', {
-        status: 404,
-        statusText: 'Not Found',
-      }),
+    async () => new Response('missing', { status: 404, statusText: 'Not Found' }),
     async () => {
-      const client = createClient({
-        hooks: {
-          beforeRequest: [
-            async (context) => {
-              beforeOptions = context.options
-            },
-          ],
-          afterResponse: [
-            async (context) => {
-              afterOptions = context.options
-            },
-          ],
-          onError: [
-            async (context) => {
-              errorOptions = context.options
-            },
-          ],
-        },
+      await assert.rejects(client.get('https://api.example.com/users'), (error) => {
+        assert.ok(error instanceof HttpError)
+        assert.equal(error.status, 404)
+        assert.equal(error.bodyText, 'missing')
+        assert.equal(observedError, error)
+        return true
       })
-
-      await assert.rejects(
-        () => client.get('https://api.example.com/users'),
-        (error) => error instanceof HttpError && error.status === 404,
-      )
-
-      assert.ok(beforeOptions !== undefined)
-      assert.deepEqual(afterOptions, beforeOptions)
-      assert.deepEqual(errorOptions, beforeOptions)
-      assert.ok(Object.isFrozen(beforeOptions))
-      assert.ok(Object.isFrozen(afterOptions))
-      assert.ok(Object.isFrozen(errorOptions))
     },
   )
+  assert.deepEqual(events, ['before', 'after 404 missing', 'error'])
 })
 
 test('network failure hook contexts expose consistent read-only options per failed attempt', async () => {
@@ -496,39 +506,6 @@ test('network failure hook contexts expose consistent read-only options per fail
       assert.deepEqual(errorOptions, beforeOptions)
       assert.ok(Object.isFrozen(beforeOptions))
       assert.ok(Object.isFrozen(errorOptions))
-    },
-  )
-})
-
-test('afterResponse body reads do not prevent HttpError bodyText capture', async () => {
-  const seenBodies: string[] = []
-
-  await withMockedFetch(
-    async () =>
-      new Response('missing', {
-        status: 404,
-        statusText: 'Not Found',
-      }),
-    async () => {
-      const client = createClient({
-        hooks: {
-          afterResponse: [
-            async (context) => {
-              seenBodies.push(await context.response.text())
-            },
-          ],
-        },
-      })
-
-      await assert.rejects(
-        () => client.get('https://api.example.com/users'),
-        (error) =>
-          error instanceof HttpError &&
-          error.status === 404 &&
-          error.bodyText === 'missing',
-      )
-
-      assert.deepEqual(seenBodies, ['missing'])
     },
   )
 })

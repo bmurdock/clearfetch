@@ -5,6 +5,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 
+import { getPublishedIntegrity } from './verify-release.mjs'
+
 const execFileAsync = promisify(execFile)
 const registry = 'https://registry.npmjs.org'
 const allowExisting = process.argv.includes('--allow-existing')
@@ -13,7 +15,10 @@ const tarballArgument = process.argv
   .find((argument) => !argument.startsWith('--'))
 const packageConfig = JSON.parse(await readFile('package.json', 'utf8'))
 const packageSpec = `${packageConfig.name}@${packageConfig.version}`
-const published = await getPublishedMetadata(packageSpec)
+const published = await getPublishedIntegrity({
+  packageName: packageConfig.name,
+  packageVersion: packageConfig.version,
+})
 const tarballIntegrity = tarballArgument === undefined
   ? undefined
   : await calculateIntegrity(tarballArgument)
@@ -50,9 +55,9 @@ if (published === undefined) {
   process.stderr.write(stderr)
   console.log(`publish dry-run passed for unpublished version ${packageSpec}`)
 } else if (tarballIntegrity !== undefined) {
-  if (published['dist.integrity'] !== tarballIntegrity) {
+  if (published !== tarballIntegrity) {
     throw new Error(
-      `published integrity ${String(published['dist.integrity'])} does not match verified tarball ${tarballIntegrity}`,
+      `published integrity ${String(published)} does not match verified tarball ${tarballIntegrity}`,
     )
   }
 
@@ -63,44 +68,6 @@ if (published === undefined) {
   throw new Error(
     `${packageSpec} is already published; pass a verified tarball to compare integrity or use --allow-existing for non-publishing validation`,
   )
-}
-
-async function getPublishedMetadata(packageSpec) {
-  try {
-    const { stdout } = await execFileAsync(
-      'npm',
-      [
-        'view',
-        packageSpec,
-        'version',
-        'dist.integrity',
-        '--json',
-        `--registry=${registry}`,
-      ],
-      { maxBuffer: 1024 * 1024 },
-    )
-    return normalizeNpmViewResult(JSON.parse(stdout))
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return undefined
-    }
-    throw error
-  }
-}
-
-function normalizeNpmViewResult(value) {
-  if (Array.isArray(value)) {
-    if (value.length !== 1) {
-      throw new Error('npm view returned an unexpected number of package records')
-    }
-    return value[0]
-  }
-
-  if (value === null || typeof value !== 'object') {
-    throw new Error('npm view did not return a package record')
-  }
-
-  return value
 }
 
 async function calculateIntegrity(tarballPath) {
@@ -115,13 +82,4 @@ async function getTarballPackageConfig(tarballPath) {
     { maxBuffer: 1024 * 1024 },
   )
   return JSON.parse(stdout)
-}
-
-function isNotFoundError(error) {
-  if (typeof error !== 'object' || error === null) {
-    return false
-  }
-
-  const stderr = 'stderr' in error ? String(error.stderr) : ''
-  return stderr.includes('E404') || stderr.includes('is not in this registry')
 }

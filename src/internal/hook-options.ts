@@ -1,10 +1,5 @@
 import type { NormalizedRequestOptions } from './normalized-request-options.js'
-import type {
-  HookRequestOptions,
-  PrimitiveQueryValue,
-  QueryParams,
-} from '../types.js'
-import { isFrozenQueryInput } from './query-params.js'
+import type { HookRequestOptions } from '../types.js'
 
 export function createHookRequestOptions(
   options: NormalizedRequestOptions,
@@ -29,22 +24,20 @@ export function createHookRequestOptions(
     parseJson: options.parseJson,
   }
 
-  if (metadata.queryString !== undefined) {
+  if (options.queryString !== undefined) {
     Object.defineProperty(snapshot, 'queryString', {
       configurable: false,
       enumerable: true,
-      value: metadata.queryString,
+      value: options.queryString,
       writable: false,
     })
   }
 
-  if (options.query !== undefined && !isURLSearchParams(options.query)) {
+  if (options.query !== undefined) {
     Object.defineProperty(snapshot, 'query', {
       configurable: false,
       enumerable: true,
-      value: isFrozenQueryInput(options.query)
-        ? options.query
-        : freezeQueryParams(options.query),
+      value: options.query,
       writable: false,
     })
   }
@@ -73,35 +66,4 @@ export function createHookRequestOptions(
 export interface HookLifecycleMetadata {
   attempt: number
   maxAttempts: number
-  queryString?: string
-}
-
-function isURLSearchParams(value: unknown): value is URLSearchParams {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-
-  try {
-    URLSearchParams.prototype.toString.call(value)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function freezeQueryParams(query: QueryParams): QueryParams {
-  const snapshot: QueryParams = {}
-
-  for (const [key, value] of Object.entries(query)) {
-    Object.defineProperty(snapshot, key, {
-      configurable: true,
-      enumerable: true,
-      value: Array.isArray(value)
-        ? Object.freeze([...value]) as PrimitiveQueryValue[]
-        : value,
-      writable: true,
-    })
-  }
-
-  return Object.freeze(snapshot)
 }

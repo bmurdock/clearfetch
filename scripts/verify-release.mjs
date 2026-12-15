@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +9,35 @@ const TRANSIENT_STATUSES = new Set([404, 408, 425, 429, 500, 502, 503, 504])
 class TerminalRegistryError extends Error {}
 class TerminalAttestationError extends Error {}
 
-export async function waitForRegistryMetadata({
+export function getPublishedIntegrity(options) {
+  return pollRegistry(options, 'before')
+}
+
+export function waitForRegistryMetadata(options) {
+  return pollRegistry(options, 'after')
+}
+
+function parsePublishedIntegrity(body, packageName, packageVersion) {
+  let metadata
+  try {
+    metadata = JSON.parse(body)
+  } catch (cause) {
+    throw new TerminalRegistryError('Malformed npm registry metadata', { cause })
+  }
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    throw new TerminalRegistryError('Malformed npm registry metadata')
+  }
+  if (metadata.name !== packageName || metadata.version !== packageVersion) {
+    throw new TerminalRegistryError('npm registry returned an unexpected package or version')
+  }
+  const integrity = metadata.dist?.integrity
+  if (typeof integrity !== 'string' || !integrity.startsWith('sha512-') || integrity.length === 7) {
+    throw new TerminalRegistryError('Published package has no SHA-512 integrity')
+  }
+  return integrity
+}
+
+async function pollRegistry({
   packageName,
   packageVersion,
   expectedIntegrity,
@@ -17,7 +46,7 @@ export async function waitForRegistryMetadata({
   sleepImpl = sleep,
   createTimeoutSignal = (timeoutMs) => AbortSignal.timeout(timeoutMs),
   logError = console.error,
-}) {
+}, phase) {
   const registryURL = new URL(
     `${encodeURIComponent(packageName)}/${encodeURIComponent(packageVersion)}`,
     'https://registry.npmjs.org/',
@@ -28,16 +57,22 @@ export async function waitForRegistryMetadata({
     try {
       const response = await fetchImpl(registryURL, {
         headers: { accept: 'application/json' },
+        redirect: 'error',
         signal: createTimeoutSignal(REQUEST_TIMEOUT_MS),
       })
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => {})
+        if (phase === 'before' && response.status === 404) return undefined
         if (!TRANSIENT_STATUSES.has(response.status)) {
           throw new TerminalRegistryError(
             `npm registry metadata request failed with ${response.status}`,
           )
         }
         lastTransientFailure = `npm registry returned ${response.status}`
+      } else if (phase === 'before') {
+        // A failed body read can be retried. A complete but malformed response must stop publication.
+        return parsePublishedIntegrity(await response.text(), packageName, packageVersion)
       } else {
         const metadata = await response.json()
         const integrity = metadata.dist?.integrity
@@ -97,6 +132,7 @@ export async function waitForAttestationDocument({
       if (response.ok) {
         return await response.json()
       }
+      await response.body?.cancel().catch(() => {})
       if (!TRANSIENT_STATUSES.has(response.status)) {
         throw new TerminalAttestationError(
           `npm attestation request failed with ${response.status}`,
@@ -123,7 +159,7 @@ export async function waitForAttestationDocument({
 }
 
 export function verifyProvenance({
-  document,
+  auditReport,
   packageIntegrity,
   packageName,
   packageVersion,
@@ -131,16 +167,37 @@ export function verifyProvenance({
   githubSha,
   tagName,
 }) {
-  const provenance = document.attestations?.find(
-    (entry) => entry.predicateType === 'https://slsa.dev/provenance/v1',
+  // Only the successful npm audit process supplies these verified bundles.
+  // Registry metadata and the propagation probe are not identity evidence.
+  if (
+    auditReport.invalid?.length !== 0 ||
+    auditReport.missing?.length !== 0 ||
+    !Array.isArray(auditReport.verified)
+  ) {
+    throw new Error('Expected a clean npm signature audit with verified attestations')
+  }
+  const matches = auditReport.verified.filter(
+    (entry) => entry.name === packageName && entry.version === packageVersion,
   )
-  if (provenance === undefined) {
-    throw new Error('published package has no SLSA provenance attestation')
+  if (matches.length !== 1) {
+    throw new Error('Expected one verified package matching the release name and version')
+  }
+  const predicateType = 'https://slsa.dev/provenance/v1'
+  const provenance = matches[0].attestationBundles?.filter(
+    (entry) => entry.predicateType === predicateType,
+  )
+  if (provenance?.length !== 1) {
+    throw new Error('Expected exactly one verified SLSA v1 provenance attestation')
+  }
+  const envelope = provenance[0].bundle?.dsseEnvelope
+  if (!envelope?.signatures?.length) {
+    throw new Error('Published package has no verified SLSA provenance attestation')
   }
 
-  const statement = JSON.parse(
-    Buffer.from(provenance.bundle.dsseEnvelope.payload, 'base64').toString('utf8'),
-  )
+  const statement = JSON.parse(Buffer.from(envelope.payload, 'base64').toString('utf8'))
+  if (statement.predicateType !== predicateType) {
+    throw new Error('Unexpected signed provenance predicate type')
+  }
   const expectedDigest = Buffer.from(
     packageIntegrity.slice('sha512-'.length),
     'base64',
@@ -178,25 +235,41 @@ export function verifyProvenance({
 }
 
 async function runCommand(command) {
+  const { PACKAGE_NAME: packageName, PACKAGE_VERSION: packageVersion } = process.env
+  if (command === 'publication-state') {
+    const [major, minor] = (process.argv[3] ?? '').split('.').map(Number)
+    if (!(major > 11 || (major === 11 && minor >= 12))) {
+      throw new Error('Release verification requires npm 11.12.0 or newer')
+    }
+    const integrity = await getPublishedIntegrity({ packageName, packageVersion })
+    if (integrity === undefined) {
+      console.log('unpublished')
+    } else if (integrity === process.env.EXPECTED_INTEGRITY) {
+      console.log('verified')
+    } else {
+      throw new Error('Published integrity does not match the verified tarball')
+    }
+    return
+  }
+
   if (command === 'registry-metadata') {
     const attestationURL = await waitForRegistryMetadata({
-      packageName: process.env.PACKAGE_NAME,
-      packageVersion: process.env.PACKAGE_VERSION,
+      packageName,
+      packageVersion,
       expectedIntegrity: process.env.EXPECTED_INTEGRITY,
     })
-    console.log(attestationURL)
+    // Allow the attestation endpoint to propagate before running the audit.
+    await waitForAttestationDocument({ attestationURL })
     return
   }
 
   if (command === 'attestation') {
-    const document = await waitForAttestationDocument({
-      attestationURL: process.env.ATTESTATION_URL,
-    })
+    const auditReport = JSON.parse(await readFile(process.argv[3], 'utf8'))
     verifyProvenance({
-      document,
+      auditReport,
       packageIntegrity: process.env.PACKAGE_INTEGRITY,
-      packageName: process.env.PACKAGE_NAME,
-      packageVersion: process.env.PACKAGE_VERSION,
+      packageName,
+      packageVersion,
       githubRepository: process.env.GITHUB_REPOSITORY,
       githubSha: process.env.GITHUB_SHA,
       tagName: process.env.TAG_NAME,

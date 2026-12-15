@@ -5,6 +5,27 @@ the matching `vX.Y.Z` tag to publish to npm and a GitHub Release to exist.
 Versions `1.0.0` and `1.0.1` predate the GitHub Release record requirement;
 their npm publications and Git tags remain the historical release evidence.
 
+## 4.0.1
+
+### Fixes
+
+- Read request options and client defaults once during normalization so getters
+  cannot change the values between validation and use. Honor inherited `json`
+  getters and apply the same body conflict checks as for own properties.
+- Preserve the original `onError` observers when request preparation fails.
+- Cancel the original response body before aborting a pending `afterResponse`
+  hook to prevent unhandled stream rejections on Node.js 22.
+- Reuse the serialized query and its read-only snapshot across retry attempts
+  while preserving the order of duplicate parameters.
+
+### Release and development
+
+- Stop publication on malformed registry metadata and require one verified
+  SLSA provenance attestation for the exact package version.
+- Update the development-only `ws` override to 8.23.1.
+- Add `npm run test:fast` for local development. The full suite still runs
+  packaging checks and now exercises the release workflow with local fixtures.
+
 ## 4.0.0
 
 ### Breaking changes

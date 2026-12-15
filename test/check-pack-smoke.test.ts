@@ -22,10 +22,24 @@ const checkPackSmokePath = fileURLToPath(
   new URL('../scripts/check-pack-smoke.mjs', import.meta.url),
 )
 
+async function createPackTempRoot(t: TestContext) {
+  // Keep this outside the built fixture so the consumer cannot see its node_modules.
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cf-temp-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  return {
+    env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root },
+    async assertClean() {
+      const leftovers = (await readdir(root)).filter((name) => name.startsWith('clearfetch-pack-'))
+      assert.deepEqual(leftovers, [])
+    },
+  }
+}
+
 test('retaining a verified tarball preserves existing artifacts and root tarballs', {
   timeout: 60_000,
 }, async (t) => {
   const fixtureDir = await createBuiltFixture(t)
+  const temp = await createPackTempRoot(t)
   const artifactDir = path.join(fixtureDir, 'release-artifact')
   await mkdir(artifactDir)
   const priorArtifact = path.join(artifactDir, 'prior-candidate.tgz')
@@ -37,7 +51,9 @@ test('retaining a verified tarball preserves existing artifacts and root tarball
 
   await execFileAsync(process.execPath, [checkPackSmokePath, '--retain'], {
     cwd: fixtureDir,
+    env: temp.env,
   })
+  await temp.assertClean()
   assert.equal(await readFile(priorArtifact, 'utf8'), 'prior candidate bytes')
   const tarballs = (await readdir(artifactDir)).filter((name) => name !== 'prior-candidate.tgz')
   assert.equal(tarballs.length, 1)
@@ -50,10 +66,12 @@ test('retaining a verified tarball preserves existing artifacts and root tarball
   await assert.rejects(
     execFileAsync(process.execPath, [checkPackSmokePath, '--retain'], {
       cwd: fixtureDir,
+      env: temp.env,
     }),
     (error) => typeof error === 'object' && error !== null &&
       'stderr' in error && String(error.stderr).includes('EEXIST'),
   )
+  await temp.assertClean()
   assert.equal(await readFile(retainedPath, 'utf8'), 'existing candidate must not be replaced')
   assert.equal(await readFile(priorArtifact, 'utf8'), 'prior candidate bytes')
   assert.deepEqual((await readdir(fixtureDir)).filter((name) => name.endsWith('.tgz')), [filename])
@@ -144,7 +162,8 @@ async function createBuiltFixture(t: TestContext): Promise<string> {
   return fixtureDir
 }
 
-test('check-pack-smoke removes the tarball when package assertions fail', async () => {
+test('check-pack-smoke removes the tarball when package assertions fail', async (t) => {
+  const temp = await createPackTempRoot(t)
   const fixtureDir = await mkdtemp(
     path.join(os.tmpdir(), 'clearfetch-pack-failure-'),
   )
@@ -175,6 +194,7 @@ test('check-pack-smoke removes the tarball when package assertions fail', async 
       () =>
         execFileAsync(process.execPath, [checkPackSmokePath], {
           cwd: fixtureDir,
+          env: temp.env,
         }),
       (error) =>
         typeof error === 'object' &&
@@ -183,11 +203,7 @@ test('check-pack-smoke removes the tarball when package assertions fail', async 
         String(error.stderr).includes('unexpected files in packed artifact'),
     )
 
-    const fixtureFiles = await readdir(fixtureDir)
-    assert.deepEqual(
-      fixtureFiles.filter((fileName) => fileName.endsWith('.tgz')),
-      [],
-    )
+    await temp.assertClean()
   } finally {
     await rm(fixtureDir, { recursive: true, force: true })
   }

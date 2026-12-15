@@ -77,8 +77,8 @@ jobs:
           npm run test:node-integration
           npm run test:browser-like
           npm run build
-          npm run benchmark:smoke
-          npm run test:types-compat
+          npm run benchmark:smoke:built
+          npm run test:types-compat:built
           npm run check:package-metadata
           npm run check:dependency-audit
           npm run check:dependency-signatures
@@ -188,39 +188,26 @@ jobs:
             exit 1
           fi
 
-          PUBLISHED_INTEGRITY="$(npm view "$PACKAGE_NAME@$PACKAGE_VERSION" dist.integrity --registry=https://registry.npmjs.org 2>/dev/null || true)"
-          if [ -n "$PUBLISHED_INTEGRITY" ]; then
-            if [ "$PUBLISHED_INTEGRITY" != "$ACTUAL_INTEGRITY" ]; then
-              echo "Published integrity does not match the verified tarball" >&2
-              exit 1
-            fi
-            echo "$PACKAGE_NAME@$PACKAGE_VERSION already has the verified bytes; skipping npm publish."
-          else
-            npm publish "$TARBALL" --ignore-scripts --provenance --registry=https://registry.npmjs.org
-          fi
+          export PACKAGE_NAME PACKAGE_VERSION
+          PUBLICATION_STATE="$(node scripts/verify-release.mjs publication-state "$(npm --version)")"
+          case "$PUBLICATION_STATE" in
+            verified) echo "$PACKAGE_NAME@$PACKAGE_VERSION already has the verified bytes. Skipping publish." ;;
+            unpublished) npm publish "$TARBALL" --ignore-scripts --provenance --registry=https://registry.npmjs.org ;;
+            *) echo "Unexpected publication state" >&2; exit 1 ;;
+          esac
 
-          ATTESTATION_URL="$(
-            PACKAGE_NAME="$PACKAGE_NAME" \
-            PACKAGE_VERSION="$PACKAGE_VERSION" \
-            EXPECTED_INTEGRITY="$ACTUAL_INTEGRITY" \
-            node scripts/verify-release.mjs registry-metadata
-          )"
-
+          node scripts/verify-release.mjs registry-metadata
           ATTESTATION_DIR="$(mktemp -d)"
           trap 'rm -rf "$ATTESTATION_DIR"' EXIT
           (
             cd "$ATTESTATION_DIR"
             npm init --yes >/dev/null
             npm install --ignore-scripts --no-audit --registry=https://registry.npmjs.org "$PACKAGE_NAME@$PACKAGE_VERSION" >/dev/null
-            npm audit signatures --registry=https://registry.npmjs.org
+            npm audit signatures --json --include-attestations --registry=https://registry.npmjs.org > audit.json
           )
 
-          ATTESTATION_URL="$ATTESTATION_URL" \
-          PACKAGE_NAME="$PACKAGE_NAME" \
-          PACKAGE_VERSION="$PACKAGE_VERSION" \
           PACKAGE_INTEGRITY="$ACTUAL_INTEGRITY" \
-          TAG_NAME="$TAG_NAME" \
-          node scripts/verify-release.mjs attestation
+          node scripts/verify-release.mjs attestation "$ATTESTATION_DIR/audit.json"
 
   github-release:
     if: github.event_name == 'push'

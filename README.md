@@ -103,12 +103,13 @@ const created = await api.post<{ id: string }>('/users', {
 })
 ```
 
-If `json` is provided, clearfetch:
+The `json` option can be an own property or an inherited getter. When
+provided, clearfetch applies these rules.
 
-- serializes the value with `JSON.stringify()`
-- sets `Content-Type: application/json` if it is not already present
-- rejects the request with `ConfigError` if `body` is also provided
-- rejects values when `JSON.stringify()` returns `undefined` or throws `TypeError` with `ConfigError`; other caller-owned exceptions encountered during serialization, including from `toJSON()` or property access, propagate as-is
+- Clearfetch serializes the value with `JSON.stringify()`.
+- It sets `Content-Type: application/json` when absent.
+- It rejects the request with `ConfigError` if `body` is also provided.
+- A return value of `undefined` or a `TypeError` from `JSON.stringify()` produces a `ConfigError`. Other caller exceptions from serialization propagate as thrown.
 
 Use `body` directly only when you want to send a raw payload such as `FormData`, `URLSearchParams`, or pre-serialized text.
 
@@ -294,8 +295,29 @@ and an observer that throws replaces the error delivered to the caller. When an
 notifying observers. Use response status and headers in those observers.
 
 Read the cloned body inside `afterResponse` and await the read. Clearfetch
-starts cancelling the clone when it finishes waiting for the hook. For large
-streams, use `responseType: 'raw'` and read the returned response directly.
+starts cancelling the clone when it finishes waiting for the hook. To sample
+only the first chunk, release the reader lock before returning.
+
+```ts
+import type { AfterResponseHook } from '@gavoryn/clearfetch'
+
+const sample: AfterResponseHook = async ({ response }) => {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  try {
+    const { value } = await reader.read()
+    console.log('First chunk size', value?.byteLength ?? 0)
+  } finally {
+    reader.releaseLock()
+  }
+}
+```
+
+Avoid awaiting `reader.cancel()` or breaking out of a default `for await`
+loop over the clone. Native cancellation can wait for the original stream,
+which clearfetch processes only after the hook returns. Without a timeout or
+external abort, the request can stall indefinitely. For large streams, use
+`responseType: 'raw'` and read the returned response directly.
 
 #### Safe diagnostic header logging
 
@@ -550,7 +572,8 @@ The public package surface is intentionally narrow:
 - `npm run check:pack-smoke`: smoke-test the packed tarball from a clean temporary install
 - `npm run check:publish-dry-run`: dry-run unpublished workspace versions; pass a retained `.tgz` to compare exact registry integrity for an existing version, or use `-- --allow-existing` only for non-publishing validation
 - `npm run lint`: run TypeScript static checks
-- `npm test`: run unit and workflow-contract tests
+- `npm run test:fast` runs the default suite without the packaging fixtures for quick local feedback.
+- `npm test` runs the full default suite, including the packaging fixtures and release workflow checks.
 - `npm run test:node-integration`: run the public client against a deterministic localhost server through native Node `fetch`
 - `npm run test:browser-like`: run browser-like package entrypoint coverage with `happy-dom`
 - `npm run test:browser-real`: build and run focused cross-realm coverage in Chromium; run `node node_modules/playwright/cli.js install chromium` once before the first local invocation

@@ -58,7 +58,11 @@ export function observeAbortSignal(signal: AbortSignal): AbortSignal {
   return signal
 }
 
-export function createTimeoutController(sourceSignal?: AbortSignal, timeout?: number): {
+export function createTimeoutController(
+  sourceSignal?: AbortSignal,
+  timeout?: number,
+  beforeAbort?: () => void,
+): {
   abort: (reason?: unknown) => void
   cleanup: () => void
   stopTimer: () => void
@@ -81,6 +85,7 @@ export function createTimeoutController(sourceSignal?: AbortSignal, timeout?: nu
 
   const onAbort = () => {
     clearTimeoutId()
+    beforeAbort?.()
     controller.abort(signal?.reason)
   }
 
@@ -93,6 +98,7 @@ export function createTimeoutController(sourceSignal?: AbortSignal, timeout?: nu
   if (timeout !== undefined && !controller.signal.aborted) {
     timeoutId = setTimeout(() => {
       timedOut = true
+      beforeAbort?.()
       controller.abort(new DOMException('Request timed out', 'AbortError'))
     }, timeout)
   }

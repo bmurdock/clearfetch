@@ -1,15 +1,6 @@
 import { ConfigError } from '../errors.js'
-import type {
-  ClientDefaults,
-  Hooks,
-  RetryOptions,
-} from '../types.js'
-import {
-  mergeHooks,
-  normalizeAfterResponseHooks,
-  normalizeBeforeRequestHooks,
-  normalizeOnErrorHooks,
-} from './hooks.js'
+import type { ClientDefaults } from '../types.js'
+import { mergeHooks } from './hooks.js'
 import {
   normalizeParseJson,
   normalizeResponseType,
@@ -23,17 +14,17 @@ export function mergeClientDefaults(
   parent: ClientDefaults,
   child: ClientDefaults,
 ): ClientDefaults {
-  validateNullDefaultValues(child)
+  const overrides = snapshotClientDefaults(child)
   const merged: ClientDefaults = {}
 
-  mergeScalarDefaults(merged, parent, child)
-  mergeHeaderDefaults(merged, parent, child)
-  mergeHookDefaults(merged, parent, child)
+  mergeScalarDefaults(merged, parent, overrides)
+  mergeHeaderDefaults(merged, parent, overrides)
+  mergeHookDefaults(merged, parent, overrides)
 
   return merged
 }
 
-function validateNullDefaultValues(defaults: ClientDefaults): void {
+export function snapshotClientDefaults(defaults: ClientDefaults): ClientDefaults {
   if (
     typeof defaults !== 'object' ||
     defaults === null ||
@@ -42,42 +33,23 @@ function validateNullDefaultValues(defaults: ClientDefaults): void {
     throw new ConfigError('`defaults` must be an object')
   }
 
-  const values = defaults as Record<string, unknown>
-
-  if (values.baseURL === null) {
+  const snapshot: ClientDefaults = {}
+  const { baseURL, headers, timeout, responseType, retry, hooks, parseJson } = defaults
+  if (baseURL === null) {
     throw new ConfigError('`baseURL` must be a string or URL')
   }
-  if (values.headers === null) {
+  if (headers === null) {
     throw new ConfigError('`headers` must not be null')
   }
-  if (values.timeout === null) {
-    throw new ConfigError('`timeout` must be a non-negative finite number')
-  }
-  if (values.responseType === null) {
-    throw new ConfigError('Unsupported responseType: null')
-  }
-  if (values.retry === null) {
-    throw new ConfigError('`retry` must be false or an object')
-  }
-  if (values.hooks === null) {
-    throw new ConfigError('`hooks` must be an object')
-  }
-  if (values.parseJson === null) {
-    throw new ConfigError('`parseJson` must be a function')
-  }
-}
 
-export function snapshotClientDefaults(defaults: ClientDefaults): ClientDefaults {
-  validateNullDefaultValues(defaults)
-  const snapshot: ClientDefaults = {}
-
-  snapshotBaseURL(snapshot, defaults.baseURL)
-  snapshotHeaders(snapshot, defaults)
-  snapshotScalarDefaults(snapshot, defaults)
-  snapshotRetryDefaults(snapshot, defaults)
-  snapshotHookDefaults(snapshot, defaults)
-  snapshotParseJsonDefault(snapshot, defaults)
-
+  snapshotBaseURL(snapshot, baseURL)
+  if (headers !== undefined) snapshot.headers = createHeaders(headers)
+  const validTimeout = normalizeTimeout(timeout)
+  if (validTimeout !== undefined) snapshot.timeout = validTimeout
+  if (responseType !== undefined) snapshot.responseType = normalizeResponseType(responseType)
+  if (retry !== undefined) snapshot.retry = normalizeRetry(undefined, retry)
+  if (hooks !== undefined) snapshot.hooks = mergeHooks(undefined, hooks)
+  if (parseJson !== undefined) snapshot.parseJson = normalizeParseJson(parseJson)
   return snapshot
 }
 
@@ -154,66 +126,6 @@ function snapshotBaseURL(
   snapshot.baseURL = typeof baseURL === 'string' ? baseURL : url
 }
 
-function snapshotHeaders(
-  snapshot: ClientDefaults,
-  defaults: ClientDefaults,
-): void {
-  if (defaults.headers !== undefined) {
-    snapshot.headers = createHeaders(defaults.headers)
-  }
-}
-
-function snapshotScalarDefaults(
-  snapshot: ClientDefaults,
-  defaults: ClientDefaults,
-): void {
-  if (defaults.timeout !== undefined) {
-    const timeout = normalizeTimeout(defaults.timeout)
-    if (timeout !== undefined) {
-      snapshot.timeout = timeout
-    }
-  }
-
-  if (defaults.responseType !== undefined) {
-    snapshot.responseType = normalizeResponseType(defaults.responseType)
-  }
-}
-
-function snapshotRetryDefaults(
-  snapshot: ClientDefaults,
-  defaults: ClientDefaults,
-): void {
-  if (defaults.retry !== undefined) {
-    snapshot.retry = snapshotRetry(defaults.retry)
-  }
-}
-
-function snapshotHookDefaults(
-  snapshot: ClientDefaults,
-  defaults: ClientDefaults,
-): void {
-  if (defaults.hooks !== undefined) {
-    snapshot.hooks = snapshotHooks(defaults.hooks)
-  }
-}
-
-function snapshotParseJsonDefault(
-  snapshot: ClientDefaults,
-  defaults: ClientDefaults,
-): void {
-  if (defaults.parseJson !== undefined) {
-    snapshot.parseJson = normalizeParseJson(defaults.parseJson)
-  }
-}
-
-function snapshotRetry(retry: false | RetryOptions): false | RetryOptions {
-  if (retry === false) {
-    return false
-  }
-
-  return normalizeRetry(undefined, retry)
-}
-
 function createHeaders(headers?: HeadersInit): Headers {
   try {
     return new Headers(headers)
@@ -226,25 +138,4 @@ function createHeaders(headers?: HeadersInit): Headers {
     }
     throw cause
   }
-}
-
-function snapshotHooks(hooks: Hooks): Hooks {
-  const beforeRequest = normalizeBeforeRequestHooks(hooks)
-  const afterResponse = normalizeAfterResponseHooks(hooks)
-  const onError = normalizeOnErrorHooks(hooks)
-  const snapshot: Hooks = {}
-
-  if (hooks.beforeRequest !== undefined) {
-    snapshot.beforeRequest = beforeRequest
-  }
-
-  if (hooks.afterResponse !== undefined) {
-    snapshot.afterResponse = afterResponse
-  }
-
-  if (hooks.onError !== undefined) {
-    snapshot.onError = onError
-  }
-
-  return snapshot
 }

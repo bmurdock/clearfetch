@@ -16,10 +16,18 @@ Expected flow:
 7. Let the `Release` workflow verify and upload one exact tarball, publish that artifact to npm, and create or verify the matching GitHub Release record.
 8. Confirm npm and GitHub Releases show the same current version.
 
-After publication, registry integrity, attestation metadata, and the attestation
-document are verified with bounded retry/backoff so normal npm propagation delay
-does not leave an otherwise successful release incomplete. Integrity mismatches
-and non-transient registry failures remain terminal.
+Before publication, the dry-run and publish jobs look up the exact name and
+version in the public npm registry. Only a 404 permits a new publication.
+Transient failures use bounded retries. Authentication errors, malformed
+metadata, exhausted retries and mismatched bytes stop the release.
+
+After publication, the workflow waits for matching registry integrity and
+attestation availability with bounded retries. The availability probe carries
+no trust. The publish job requires npm 11.12.0 or newer for
+`npm audit signatures --json --include-attestations`. It checks the signed
+subject, workflow, tag and commit in the matching package's verified bundle
+from that successful audit. Missing, invalid or ambiguous audit evidence
+stops the release before GitHub Release creation.
 
 Local `npm publish` should not be used for normal releases.
 
