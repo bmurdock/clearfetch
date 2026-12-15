@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
+// Each post-publication resource can lag independently. Allow six minutes of backoff each.
+const PROPAGATION_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, ...Array(23).fill(15_000)]
+const LOOKUP_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000]
 const REQUEST_TIMEOUT_MS = 5_000
 const TRANSIENT_STATUSES = new Set([404, 408, 425, 429, 500, 502, 503, 504])
 
@@ -13,8 +17,10 @@ export function getPublishedIntegrity(options) {
   return pollRegistry(options, 'before')
 }
 
-export function waitForRegistryMetadata(options) {
-  return pollRegistry(options, 'after')
+export async function waitForRegistryMetadata(options) {
+  const { attestationURL, tarballURL } = await pollRegistry(options, 'after')
+  await pollRegistry(options, 'tarball', tarballURL)
+  return attestationURL
 }
 
 function parsePublishedIntegrity(body, packageName, packageVersion) {
@@ -37,17 +43,32 @@ function parsePublishedIntegrity(body, packageName, packageVersion) {
   return integrity
 }
 
-async function pollRegistry({
-  packageName,
-  packageVersion,
-  expectedIntegrity,
-  fetchImpl = fetch,
-  retryDelaysMs = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000],
-  sleepImpl = sleep,
-  createTimeoutSignal = (timeoutMs) => AbortSignal.timeout(timeoutMs),
-  logError = console.error,
-}, phase) {
-  const registryURL = new URL(
+function parseTarballURL(value) {
+  let url
+  try {
+    url = new URL(value)
+  } catch (cause) {
+    throw new TerminalRegistryError('Invalid npm tarball URL', { cause })
+  }
+  if (url.protocol !== 'https:' || url.host !== 'registry.npmjs.org' || url.username || url.password) {
+    throw new TerminalRegistryError('Unexpected npm tarball URL')
+  }
+  return url
+}
+
+async function pollRegistry(options, phase, tarballURL) {
+  const {
+    packageName,
+    packageVersion,
+    expectedIntegrity,
+    fetchImpl = fetch,
+    retryDelaysMs = phase === 'before' ? LOOKUP_DELAYS_MS : PROPAGATION_DELAYS_MS,
+    sleepImpl = sleep,
+    createTimeoutSignal = (timeoutMs) => AbortSignal.timeout(timeoutMs),
+    logError = console.error,
+  } = options
+  const resource = phase === 'tarball' ? 'tarball' : 'metadata'
+  const registryURL = tarballURL ?? new URL(
     `${encodeURIComponent(packageName)}/${encodeURIComponent(packageVersion)}`,
     'https://registry.npmjs.org/',
   )
@@ -56,7 +77,7 @@ async function pollRegistry({
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
       const response = await fetchImpl(registryURL, {
-        headers: { accept: 'application/json' },
+        headers: { accept: phase === 'tarball' ? '*/*' : 'application/json' },
         redirect: 'error',
         signal: createTimeoutSignal(REQUEST_TIMEOUT_MS),
       })
@@ -66,10 +87,17 @@ async function pollRegistry({
         if (phase === 'before' && response.status === 404) return undefined
         if (!TRANSIENT_STATUSES.has(response.status)) {
           throw new TerminalRegistryError(
-            `npm registry metadata request failed with ${response.status}`,
+            `npm registry ${resource} request failed with ${response.status}`,
           )
         }
         lastTransientFailure = `npm registry returned ${response.status}`
+      } else if (phase === 'tarball') {
+        const hash = createHash('sha512')
+        for await (const chunk of response.body) hash.update(chunk)
+        if (`sha512-${hash.digest('base64')}` !== expectedIntegrity) {
+          throw new TerminalRegistryError('Published tarball integrity mismatch')
+        }
+        return
       } else if (phase === 'before') {
         // A failed body read can be retried. A complete but malformed response must stop publication.
         return parsePublishedIntegrity(await response.text(), packageName, packageVersion)
@@ -84,16 +112,15 @@ async function pollRegistry({
           )
         }
 
-        if (
-          integrity === expectedIntegrity &&
-          typeof attestationURL === 'string'
-        ) {
-          return attestationURL
+        if (integrity === undefined) {
+          lastTransientFailure = 'published integrity is not visible yet'
+        } else if (typeof attestationURL !== 'string') {
+          lastTransientFailure = 'published attestation URL is not visible yet'
+        } else if (typeof metadata.dist.tarball !== 'string') {
+          lastTransientFailure = 'published tarball URL is not visible yet'
+        } else {
+          return { attestationURL, tarballURL: parseTarballURL(metadata.dist.tarball) }
         }
-
-        lastTransientFailure = integrity === undefined
-          ? 'published integrity is not visible yet'
-          : 'published attestation URL is not visible yet'
       }
     } catch (error) {
       if (error instanceof TerminalRegistryError) {
@@ -108,12 +135,12 @@ async function pollRegistry({
 
     const delayMs = retryDelaysMs[attempt]
     logError(
-      `${lastTransientFailure}; retrying npm metadata in ${delayMs}ms`,
+      `${lastTransientFailure}; retrying npm ${resource} in ${delayMs}ms`,
     )
     await sleepImpl(delayMs)
   }
 
-  throw new Error(`npm metadata did not become ready: ${lastTransientFailure}`)
+  throw new Error(`npm ${resource} did not become ready: ${lastTransientFailure}`)
 }
 
 export async function waitForAttestationDocument({

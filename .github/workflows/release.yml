@@ -123,7 +123,8 @@ jobs:
     if: github.event_name == 'push'
     needs: verify-release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Allow independent metadata and tarball propagation waits plus npm verification.
+    timeout-minutes: 25
     environment: npm
     permissions:
       contents: read
