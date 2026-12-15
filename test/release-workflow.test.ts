@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -80,33 +81,82 @@ test('registry lookup retries connection and body read failures and requires the
   assert.equal(wrong.fetchCalls(), 1)
 })
 
-test('release metadata verification retries transient propagation gaps', async () => {
-  const harness = createRegistryHarness([
-    { status: 404 },
-    { status: 200, body: { dist: { integrity: 'sha512-expected' } } },
-    {
-      status: 200,
-      body: {
-        dist: {
-          integrity: 'sha512-expected',
-          attestations: { url: 'https://registry.example/attestation' },
-        },
+const tarballURL = 'https://registry.npmjs.org/@gavoryn/clearfetch/-/clearfetch-1.0.8.tgz'
+const tarball = 'verified package bytes'
+const expectedIntegrity = 'sha512-' + createHash('sha512').update(tarball).digest('base64')
+const dist = {
+  integrity: expectedIntegrity,
+  tarball: tarballURL,
+  attestations: { url: 'https://registry.npmjs.org/attestation' },
+}
+
+for (const [metadataDelay, tarballDelay] of [[260_000, 0], [0, 120_000], [260_000, 120_000]] as const) {
+  test(`release waits for metadata after ${metadataDelay}ms and tarball after another ${tarballDelay}ms`, async () => {
+    let elapsed = 0
+    let metadataReadyAt: number | undefined
+    let downloads = 0
+    const result = await waitForRegistryMetadata({
+      packageName: lookup.packageName,
+      packageVersion: lookup.packageVersion,
+      logError: lookup.logError,
+      expectedIntegrity,
+      sleepImpl: async (ms: number) => { elapsed += ms },
+      fetchImpl: async (url: string | URL) => {
+        if (String(url) === tarballURL) {
+          downloads++
+          if (metadataReadyAt === undefined || elapsed < metadataReadyAt + tarballDelay) {
+            return new Response(null, { status: 404 })
+          }
+          return new Response(tarball)
+        }
+        if (elapsed < metadataDelay) return new Response(null, { status: 404 })
+        metadataReadyAt ??= elapsed
+        return Response.json({ dist })
       },
-    },
-  ])
-
-  const result = await waitForRegistryMetadata({
-    packageName: '@gavoryn/clearfetch',
-    packageVersion: '1.0.8',
-    expectedIntegrity: 'sha512-expected',
-    fetchImpl: harness.fetch,
-    retryDelaysMs: [0, 0],
-    sleepImpl: async () => {},
-    logError: () => {},
+    })
+    assert.equal(result, dist.attestations.url)
+    assert.ok(downloads >= (tarballDelay ? 2 : 1))
+    assert.ok(elapsed >= metadataDelay + tarballDelay)
+    assert.ok(elapsed <= metadataDelay + tarballDelay + 30_000)
   })
+}
 
-  assert.equal(result, 'https://registry.example/attestation')
-  assert.equal(harness.fetchCalls(), 3)
+test('release retries incomplete metadata and stops when the tarball remains unavailable', async () => {
+  const harness = createRegistryHarness([
+    { status: 200, body: { dist: { integrity: expectedIntegrity } } },
+    { status: 200, body: { dist } },
+    { status: 404 },
+    { status: 404 },
+  ])
+  await assert.rejects(
+    waitForRegistryMetadata({ ...lookup, expectedIntegrity, fetchImpl: harness.fetch }),
+    /npm tarball did not become ready.*404/,
+  )
+  assert.equal(harness.fetchCalls(), 4)
+})
+
+test('release never downloads a tarball from a different registry', async () => {
+  const harness = createRegistryHarness([{
+    status: 200,
+    body: { dist: { ...dist, tarball: 'https://other.example/package.tgz' } },
+  }])
+  await assert.rejects(
+    waitForRegistryMetadata({ ...lookup, expectedIntegrity, fetchImpl: harness.fetch }),
+    /Unexpected npm tarball URL/,
+  )
+  assert.equal(harness.fetchCalls(), 1)
+})
+
+test('release rejects wrong tarball bytes without retrying', async () => {
+  const harness = createRegistryHarness([
+    { status: 200, body: { dist } },
+    { status: 200, body: 'other bytes' },
+  ])
+  await assert.rejects(
+    waitForRegistryMetadata({ ...lookup, expectedIntegrity, fetchImpl: harness.fetch }),
+    /tarball integrity mismatch/,
+  )
+  assert.equal(harness.fetchCalls(), 2)
 })
 
 test('release metadata verification treats integrity mismatches as terminal', async () => {
