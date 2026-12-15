@@ -43,3 +43,18 @@ test('redactHeaders returns a copy and supports custom redaction options', () =>
   assert.equal(redacted.get('cookie'), '<hidden>')
   assert.equal(redacted.get('accept'), 'application/json')
 })
+
+test('repeated Set-Cookie entries leave no sensitive values in diagnostics', () => {
+  const headers = new Headers([
+    ['set-cookie', 'session=one'],
+    ['set-cookie', 'refresh=two'],
+    ['x-api-key', 'secret'],
+    ['x-extra', 'custom'],
+  ])
+  const safe = redactHeaders(headers, { headerNames: ['X-Extra'] })
+  for (const name of ['set-cookie', 'x-api-key', 'x-extra']) {
+    assert.equal(safe.get(name), '[redacted]')
+  }
+  assert.equal(headers.get('x-api-key'), 'secret')
+  assert.match(headers.get('set-cookie')!, /refresh=two/)
+})

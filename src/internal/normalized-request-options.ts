@@ -1,10 +1,12 @@
-import type { Hooks, QueryInput, RequestMethod, ResponseType, RetryOptions } from '../types.js'
+import type { Hooks, QueryParams, RequestMethod, ResponseType, RetryOptions } from '../types.js'
 
 /** Internal execution state; not part of the public package contract. */
 export interface NormalizedRequestOptions {
   method: RequestMethod
   headers: Headers
-  query?: QueryInput
+  /** Deeply frozen during normalization and shared across attempts. */
+  query?: QueryParams
+  queryString?: string
   body?: BodyInit | null
   json?: unknown
   timeout?: number

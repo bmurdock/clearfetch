@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createHookRequestOptions } from '../src/internal/hook-options.js'
+import { normalizeRequestOptions } from '../src/internal/normalize-request.js'
 import type { NormalizedRequestOptions } from '../src/internal/normalized-request-options.js'
 
 const DEFAULT_METADATA = {
@@ -26,12 +27,6 @@ function createOptions(
     ...overrides,
   }
 }
-
-test('createHookRequestOptions freezes the top-level options object', () => {
-  const snapshot = createHookRequestOptions(createOptions(), DEFAULT_METADATA)
-
-  assert.equal(Object.isFrozen(snapshot), true)
-})
 
 test('createHookRequestOptions freezes retry metadata and retry arrays when retry is enabled', () => {
   const retry: Exclude<NormalizedRequestOptions['retry'], false> = {
@@ -84,40 +79,16 @@ test('createHookRequestOptions exposes retry attempt metadata', () => {
   assert.equal(snapshot.maxAttempts, 3)
 })
 
-test('createHookRequestOptions exposes serialized query metadata', () => {
-  const snapshot = createHookRequestOptions(createOptions(), {
-    attempt: 1,
-    maxAttempts: 1,
-    queryString: 'tag=a&tag=b&page=1',
-  })
-
-  assert.equal(snapshot.queryString, 'tag=a&tag=b&page=1')
-})
-
-test('createHookRequestOptions exposes serialized URLSearchParams query metadata', () => {
-  const query = new URLSearchParams('tag=a&page=1&tag=b')
-  const snapshot = createHookRequestOptions(
-    createOptions({ query }),
-    {
-      attempt: 1,
-      maxAttempts: 1,
-      queryString: 'tag=a&page=1&tag=b',
-    },
-  )
-
-  assert.equal(Object.hasOwn(snapshot, 'query'), false)
-  assert.equal(snapshot.queryString, 'tag=a&page=1&tag=b')
-})
-
 test('createHookRequestOptions recognizes cross-realm URLSearchParams metadata', () => {
   const query = new URLSearchParams('tag=a&page=1&tag=b')
   Object.setPrototypeOf(query, null)
   const snapshot = createHookRequestOptions(
-    createOptions({ query: query as URLSearchParams }),
+    normalizeRequestOptions({}, { query }),
     DEFAULT_METADATA,
   )
 
   assert.equal(Object.hasOwn(snapshot, 'query'), false)
+  assert.equal(snapshot.queryString, 'tag=a&page=1&tag=b')
 })
 
 test('createHookRequestOptions freezes query metadata and query arrays when query is present', () => {
@@ -128,7 +99,7 @@ test('createHookRequestOptions freezes query metadata and query arrays when quer
   }
 
   const snapshot = createHookRequestOptions(
-    createOptions({ query }),
+    normalizeRequestOptions({}, { query }),
     DEFAULT_METADATA,
   )
 
@@ -145,7 +116,7 @@ test('createHookRequestOptions preserves special query keys as own properties', 
   ) as Exclude<NormalizedRequestOptions['query'], undefined>
 
   const snapshot = createHookRequestOptions(
-    createOptions({ query }),
+    normalizeRequestOptions({}, { query }),
     DEFAULT_METADATA,
   )
 
@@ -156,9 +127,10 @@ test('createHookRequestOptions preserves special query keys as own properties', 
   assert.equal(snapshot.query?.constructor, 'value')
 })
 
-test('createHookRequestOptions omits optional metadata keys when absent', () => {
+test('default hook options disable retries and omit optional metadata', () => {
   const snapshot = createHookRequestOptions(createOptions(), DEFAULT_METADATA)
 
+  assert.equal(snapshot.retry, false)
   assert.equal(Object.hasOwn(snapshot, 'query'), false)
   assert.equal(Object.hasOwn(snapshot, 'queryString'), false)
   assert.equal(Object.hasOwn(snapshot, 'timeout'), false)
@@ -177,13 +149,4 @@ test('createHookRequestOptions exposes timeout and signal metadata', () => {
   assert.equal(Object.hasOwn(snapshot, 'timeout'), true)
   assert.equal(Object.hasOwn(snapshot, 'signal'), true)
   assert.equal(Object.isFrozen(snapshot), true)
-})
-
-test('createHookRequestOptions sets retry to exactly false when retries are disabled', () => {
-  const snapshot = createHookRequestOptions(
-    createOptions({ retry: false }),
-    DEFAULT_METADATA,
-  )
-
-  assert.equal(snapshot.retry, false)
 })

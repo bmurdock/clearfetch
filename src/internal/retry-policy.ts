@@ -54,37 +54,22 @@ function selectRetrySource(
 }
 
 function buildRetry(source: RetryOptions): Required<RetryOptions> {
-  const retryOnStatuses =
-    source.retryOnStatuses === undefined
-      ? DEFAULT_RETRY.retryOnStatuses
-      : source.retryOnStatuses
-  const retryOnMethods =
-    source.retryOnMethods === undefined
-      ? DEFAULT_RETRY.retryOnMethods
-      : source.retryOnMethods
-
-  validateRetryOnStatuses(retryOnStatuses)
-  validateRetryOnMethods(retryOnMethods)
+  const {
+    retryOnStatuses = DEFAULT_RETRY.retryOnStatuses,
+    retryOnMethods = DEFAULT_RETRY.retryOnMethods,
+    attempts = DEFAULT_RETRY.attempts,
+    backoffMs = DEFAULT_RETRY.backoffMs,
+    maxBackoffMs = DEFAULT_RETRY.maxBackoffMs,
+    multiplier = DEFAULT_RETRY.multiplier,
+  } = source
 
   return {
-    attempts:
-      source.attempts === undefined
-        ? DEFAULT_RETRY.attempts
-        : source.attempts,
-    backoffMs:
-      source.backoffMs === undefined
-        ? DEFAULT_RETRY.backoffMs
-        : source.backoffMs,
-    maxBackoffMs:
-      source.maxBackoffMs === undefined
-        ? DEFAULT_RETRY.maxBackoffMs
-        : source.maxBackoffMs,
-    multiplier:
-      source.multiplier === undefined
-        ? DEFAULT_RETRY.multiplier
-        : source.multiplier,
-    retryOnStatuses: [...retryOnStatuses],
-    retryOnMethods: [...retryOnMethods],
+    attempts,
+    backoffMs,
+    maxBackoffMs,
+    multiplier,
+    retryOnStatuses: snapshotRetryOnStatuses(retryOnStatuses),
+    retryOnMethods: snapshotRetryOnMethods(retryOnMethods),
   }
 }
 
@@ -125,32 +110,36 @@ function validateRetryNumbers(retry: Required<RetryOptions>): void {
   }
 }
 
-function validateRetryOnStatuses(retryOnStatuses: number[]): void {
+function snapshotRetryOnStatuses(retryOnStatuses: number[]): number[] {
   if (!Array.isArray(retryOnStatuses)) {
     throw new ConfigError('`retry.retryOnStatuses` must be an array of status codes')
   }
 
-  for (const status of retryOnStatuses) {
+  const statuses = [...retryOnStatuses]
+  for (const status of statuses) {
     if (!Number.isInteger(status) || status < 100 || status > 599) {
       throw new ConfigError(
         '`retry.retryOnStatuses` must contain valid HTTP status codes',
       )
     }
   }
+  return statuses
 }
 
-function validateRetryOnMethods(retryOnMethods: string[]): void {
+function snapshotRetryOnMethods(retryOnMethods: RequestMethod[]): RequestMethod[] {
   if (!Array.isArray(retryOnMethods)) {
     throw new ConfigError('`retry.retryOnMethods` must be an array of methods')
   }
 
-  for (const method of retryOnMethods) {
-    if (typeof method !== 'string' || !REQUEST_METHODS.has(method as RequestMethod)) {
+  const methods = [...retryOnMethods]
+  for (const method of methods) {
+    if (typeof method !== 'string' || !REQUEST_METHODS.has(method)) {
       throw new ConfigError(
         '`retry.retryOnMethods` must contain supported uppercase methods',
       )
     }
   }
+  return methods
 }
 
 export function shouldRetryError(

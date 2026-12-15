@@ -11,6 +11,7 @@ type HookList = BeforeRequestHook[] | AfterResponseHook[] | OnErrorHook[]
 export function mergeHooks(
   defaultHooks?: Hooks,
   requestHooks?: Hooks,
+  onError?: OnErrorHook[],
 ): Required<Hooks> {
   return {
     beforeRequest: [
@@ -21,7 +22,7 @@ export function mergeHooks(
       ...normalizeAfterResponseHooks(defaultHooks),
       ...normalizeAfterResponseHooks(requestHooks),
     ],
-    onError: [
+    onError: onError ?? [
       ...normalizeOnErrorHooks(defaultHooks),
       ...normalizeOnErrorHooks(requestHooks),
     ],
@@ -57,11 +58,12 @@ function normalizeHookList(hooks: Hooks | undefined, key: keyof Hooks): HookList
     throw new ConfigError(`\`hooks.${key}\` must be an array of functions`)
   }
 
-  for (const hook of value) {
+  const snapshot = [...value] as HookList
+  for (const hook of snapshot) {
     if (typeof hook !== 'function') {
       throw new ConfigError(`\`hooks.${key}\` must be an array of functions`)
     }
   }
 
-  return value.slice() as HookList
+  return snapshot
 }

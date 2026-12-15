@@ -1,6 +1,6 @@
 {
   "name": "@gavoryn/clearfetch",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript runtimes.",
   "type": "module",
   "sideEffects": false,
@@ -25,7 +25,8 @@
   },
   "scripts": {
     "benchmark": "npm run build && node benchmark/run.mjs",
-    "benchmark:smoke": "npm run build && node benchmark/run.mjs --smoke",
+    "benchmark:smoke": "npm run build && npm run benchmark:smoke:built",
+    "benchmark:smoke:built": "node benchmark/run.mjs --smoke",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
     "check:dependency-audit": "npm audit --audit-level=moderate --registry=https://registry.npmjs.org",
     "check:dependency-signatures": "npm audit signatures --registry=https://registry.npmjs.org",
@@ -35,10 +36,12 @@
     "check:publish-dry-run": "node scripts/check-publish-dry-run.mjs",
     "lint": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
+    "test:fast": "node scripts/test-fast.mjs",
     "test:browser-like": "tsx --test test/browser-like.browser.ts",
     "test:browser-real": "npm run build && tsx --test test/browser-real.browser.ts",
     "test:node-integration": "tsx --test test/node-http.integration.ts",
-    "test:types-compat": "npm run build && npm run test:types-compat:minimum && npm run test:types-compat:bridge && npm run test:types-compat:current",
+    "test:types-compat": "npm run build && npm run test:types-compat:built",
+    "test:types-compat:built": "npm run test:types-compat:minimum && npm run test:types-compat:bridge && npm run test:types-compat:current",
     "test:types-compat:minimum": "node node_modules/typescript-v5/bin/tsc -p test/tsconfig.types-compat.json",
     "test:types-compat:bridge": "tsc6 -p test/tsconfig.types-compat.json",
     "test:types-compat:current": "node node_modules/typescript/bin/tsc -p test/tsconfig.types-compat.json"
@@ -71,6 +74,6 @@
   },
   "overrides": {
     "esbuild": "0.28.1",
-    "ws": "8.21.0"
+    "ws": "8.23.1"
   }
 }

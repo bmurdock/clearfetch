@@ -196,73 +196,21 @@ test('shouldRetryError respects attempts, methods, statuses, and network failure
   assert.equal(shouldRetryError(new NetworkError(), 'GET', false, 1), false)
 })
 
-test('shouldRetryStatus classifies retryable HTTP responses without reading bodies', () => {
-  const originalText = Response.prototype.text
-  let textCalls = 0
-  Response.prototype.text = function textWithCount(this: Response): Promise<string> {
-    textCalls += 1
-    return originalText.call(this)
-  }
-
-  try {
-    const retry = normalizeRetry(undefined, {
-      attempts: 2,
-      retryOnStatuses: [503],
-      retryOnMethods: ['GET'],
-    })
-    assert.notEqual(retry, false)
-
-    assert.equal(
-      shouldRetryStatus(
-        new Response('retry body should not be read', {
-          status: 503,
-          statusText: 'Service Unavailable',
-        }),
-        'GET',
-        retry,
-        1,
-      ),
-      true,
-    )
-    assert.equal(
-      shouldRetryStatus(
-        new Response('not configured', {
-          status: 500,
-          statusText: 'Internal Server Error',
-        }),
-        'GET',
-        retry,
-        1,
-      ),
-      false,
-    )
-    assert.equal(
-      shouldRetryStatus(
-        new Response('method not configured', {
-          status: 503,
-          statusText: 'Service Unavailable',
-        }),
-        'POST',
-        retry,
-        1,
-      ),
-      false,
-    )
-    assert.equal(
-      shouldRetryStatus(
-        new Response('last attempt', {
-          status: 503,
-          statusText: 'Service Unavailable',
-        }),
-        'GET',
-        retry,
-        2,
-      ),
-      false,
-    )
-    assert.equal(textCalls, 0)
-  } finally {
-    Response.prototype.text = originalText
+test('shouldRetryStatus checks status, method and remaining attempts', () => {
+  const retry = normalizeRetry(undefined, {
+    attempts: 2,
+    retryOnStatuses: [503],
+    retryOnMethods: ['GET'],
+  })
+  for (const [status, method, attempt, expected] of [
+    [503, 'GET', 1, true],
+    [500, 'GET', 1, false],
+    [503, 'POST', 1, false],
+    [503, 'GET', 2, false],
+  ] as const) {
+    const response = new Response('unavailable', { status })
+    assert.equal(shouldRetryStatus(response, method, retry, attempt), expected)
+    assert.equal(response.bodyUsed, false)
   }
 })
 

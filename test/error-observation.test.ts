@@ -337,3 +337,17 @@ test('method helpers report option materialization failures through onError', as
   )
   assert.deepEqual(observedErrors, [failure])
 })
+
+test('late normalization errors use the originally captured observers', async () => {
+  let reads = 0
+  const observed: number[] = []
+  await assert.rejects(request('https://example.test/', {
+    get hooks() {
+      const id = ++reads
+      return { onError: [() => { observed.push(id) }] }
+    },
+    query: { invalid: {} as never },
+  }), ConfigError)
+  assert.equal(reads, 1)
+  assert.deepEqual(observed, [1])
+})

@@ -29,7 +29,7 @@ import {
   type BeforeRequestContextSnapshot,
   type ExecutionBeforeRequestContext,
 } from './normalize-request.js'
-import { normalizeOnErrorHooks } from './hooks.js'
+import { mergeHooks, normalizeOnErrorHooks } from './hooks.js'
 import { parseResponse } from './parse-response.js'
 import {
   getEffectiveRetryAttempts,
@@ -57,8 +57,18 @@ export async function executeRequest<T = unknown>(
   let initialContext: ExecutionBeforeRequestContext | undefined
   let contextSnapshot: BeforeRequestContextSnapshot | undefined
   let maxAttempts: number
+  let observers: OnErrorHook[] | undefined
+  // Capture valid observers before other hook validation can fail. Never
+  // re-read caller-owned hooks to report a later preparation failure.
+  const resolveHooks = () => {
+    const clientHooks = defaults.hooks
+    observers = normalizeOnErrorHooks(clientHooks)
+    const requestHooks = options.hooks
+    observers = observers.concat(normalizeOnErrorHooks(requestHooks))
+    return mergeHooks(clientHooks, requestHooks, observers)
+  }
   try {
-    initialContext = createBeforeRequestContext(input, defaults, options, 1, method)
+    initialContext = createBeforeRequestContext(input, defaults, options, 1, method, resolveHooks)
     maxAttempts = getEffectiveRetryAttempts(
       initialContext.normalizedOptions.method,
       initialContext.normalizedOptions.retry,
@@ -70,7 +80,7 @@ export async function executeRequest<T = unknown>(
     await runOnErrorHooks({
       input,
       error,
-    }, initialContext?.normalizedOptions.hooks.onError ?? getInitialOnErrorHooks(defaults, options))
+    }, observers ?? getInitialOnErrorHooks(defaults, options))
     throw error
   }
 
@@ -114,9 +124,16 @@ export async function executeRequest<T = unknown>(
         throw propagatedError
       }
 
+      const afterResponseHooks = context.normalizedOptions.hooks.afterResponse
+      let pendingResponse: Response | undefined
       const timeout = createTimeoutController(
         context.normalizedOptions.signal,
         context.normalizedOptions.timeout,
+        // Cancel the original tee branch before native fetch aborts it. On
+        // Node 22 the reverse order can leak an unhandled rejection.
+        afterResponseHooks.length === 0 ? undefined : () => {
+          if (pendingResponse !== undefined) cancelResponseBody(pendingResponse)
+        },
       )
 
       try {
@@ -142,8 +159,8 @@ export async function executeRequest<T = unknown>(
           timeout,
         })
 
-        const afterResponseHooks = context.normalizedOptions.hooks.afterResponse
         if (afterResponseHooks.length > 0) {
+          pendingResponse = response
           try {
             await runAfterResponseHooks({
               input,
@@ -168,13 +185,13 @@ export async function executeRequest<T = unknown>(
               response,
             }, context.normalizedOptions.hooks.onError)
             throw propagatedError
+          } finally {
+            pendingResponse = undefined
           }
 
           const abortError = normalizeAttemptAbort({
             context,
-            error:
-              request.signal.reason ??
-              new DOMException('Request was aborted', 'AbortError'),
+            error: request.signal.reason,
             request,
             timeout,
           })
@@ -228,8 +245,10 @@ export function createClient(
 ): HttpClient<ResponseType> {
   // Snapshot defaults once so client behavior does not drift if caller-owned
   // objects are mutated after client creation.
-  const frozenDefaults = snapshotClientDefaults(defaults)
+  return createClientFromSnapshot(snapshotClientDefaults(defaults))
+}
 
+function createClientFromSnapshot(frozenDefaults: ClientDefaults): HttpClient<ResponseType> {
   return {
     request: <T = unknown>(input: string | URL, options?: RequestOptions) =>
       executeRequest<T>(input, frozenDefaults, options),
@@ -241,7 +260,7 @@ export function createClient(
     head: createMethodCaller(frozenDefaults, 'HEAD'),
     options: createMethodCaller(frozenDefaults, 'OPTIONS'),
     extend: (childDefaults: ClientDefaults) =>
-      createClient(mergeClientDefaults(frozenDefaults, childDefaults)),
+      createClientFromSnapshot(mergeClientDefaults(frozenDefaults, childDefaults)),
   } as HttpClient<ResponseType>
 }
 
@@ -655,8 +674,8 @@ function abandonResponse(
   timeout: ReturnType<typeof createTimeoutController>,
   response: Response,
 ): void {
+  if (!response.bodyUsed) cancelResponseBody(response)
   timeout.abort(new DOMException('Response body abandoned', 'AbortError'))
-  cancelResponseBody(response)
 }
 
 function cancelResponseBody(response: Response): void {

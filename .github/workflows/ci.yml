@@ -183,10 +183,10 @@ jobs:
         run: npm run build
 
       - name: Smoke-test benchmark harness
-        run: npm run benchmark:smoke
+        run: npm run benchmark:smoke:built
 
       - name: Verify TypeScript compatibility
-        run: npm run test:types-compat
+        run: npm run test:types-compat:built
 
       - name: Validate package metadata
         run: npm run check:package-metadata

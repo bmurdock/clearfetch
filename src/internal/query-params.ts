@@ -4,88 +4,35 @@ import type {
   QueryInput,
   QueryParams,
 } from '../types.js'
-import { isURLSearchParams } from './platform-values.js'
+import { serializeSearchParams } from './platform-values.js'
 
-export function snapshotQueryInput(query: unknown): QueryInput {
-  if (isURLSearchParams(query)) {
-    return new URLSearchParams(URLSearchParams.prototype.toString.call(query))
-  }
+export function snapshotQueryInput(input: unknown): { query?: QueryParams; queryString: string } {
+  const search = serializeSearchParams(input)
+  if (search !== undefined) return { queryString: search }
 
-  if (!isQueryParamsRecord(query)) {
+  if (!isQueryParamsRecord(input)) {
     throw new ConfigError('`query` must be a record or URLSearchParams')
   }
 
-  const snapshot: QueryParams = {}
-  for (const [key, value] of Object.entries(query)) {
-    Object.defineProperty(snapshot, key, {
-      configurable: true,
-      enumerable: true,
-      value: snapshotQueryValue(key, value),
-      writable: true,
-    })
-  }
-  return snapshot
-}
-
-export function freezeQueryInput(query: QueryInput): QueryInput {
-  if (isURLSearchParams(query)) {
-    return query
-  }
-
-  for (const value of Object.values(query)) {
+  const query: QueryParams = {}
+  const params = new URLSearchParams()
+  for (const [key, raw] of Object.entries(input)) {
+    const value = snapshotQueryValue(key, raw)
+    Object.defineProperty(query, key, { enumerable: true, value })
     if (Array.isArray(value)) {
       Object.freeze(value)
-    }
-  }
-
-  return Object.freeze(query)
-}
-
-export function isFrozenQueryInput(query: QueryInput): boolean {
-  if (isURLSearchParams(query) || !Object.isFrozen(query)) {
-    return false
-  }
-
-  return Object.values(query).every(
-    (value) => !Array.isArray(value) || Object.isFrozen(value),
-  )
-}
-
-export function serializeQueryParams(query?: QueryInput): string {
-  if (query === undefined) {
-    return ''
-  }
-
-  return serializeValidatedQueryParams(snapshotQueryInput(query))
-}
-
-export function serializeValidatedQueryParams(query?: QueryInput): string {
-  if (query === undefined) {
-    return ''
-  }
-
-  if (isURLSearchParams(query)) {
-    return URLSearchParams.prototype.toString.call(query)
-  }
-
-  const params = new URLSearchParams()
-
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined) {
-      continue
-    }
-
-    if (Array.isArray(value)) {
       for (const item of value) {
         params.append(key, serializeScalarQueryValue(item))
       }
-      continue
+    } else if (value !== undefined) {
+      params.append(key, serializeScalarQueryValue(value))
     }
-
-    params.append(key, serializeScalarQueryValue(value))
   }
+  return { query: Object.freeze(query), queryString: params.toString() }
+}
 
-  return params.toString()
+export function serializeQueryParams(query?: QueryInput): string {
+  return query === undefined ? '' : snapshotQueryInput(query).queryString
 }
 
 export function applyQueryString(url: URL, queryString: string): void {

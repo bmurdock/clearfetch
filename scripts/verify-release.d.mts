@@ -6,6 +6,11 @@ interface PollingOptions {
   logError?: (...values: unknown[]) => void
 }
 
+export function getPublishedIntegrity(options: PollingOptions & {
+  packageName: string
+  packageVersion: string
+}): Promise<string | undefined>
+
 export function waitForRegistryMetadata(options: PollingOptions & {
   packageName: string
   packageVersion: string
@@ -17,7 +22,7 @@ export function waitForAttestationDocument(options: PollingOptions & {
 }): Promise<unknown>
 
 export function verifyProvenance(options: {
-  document: unknown
+  auditReport: unknown
   packageIntegrity: string
   packageName: string
   packageVersion: string

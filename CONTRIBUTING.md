@@ -11,6 +11,10 @@ Thanks for the interest in improving `clearfetch`.
 
 ## Development
 
+Use `npm run test:fast` during development to skip the packaging fixtures.
+Run the full `npm test` suite before opening a pull request. CI and release
+verification always include the packaging fixtures.
+
 - `npm run check:lockfile` before installing dependencies
 - `npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org`
 - `npm run lint`

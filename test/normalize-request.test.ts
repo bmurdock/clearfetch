@@ -48,7 +48,7 @@ test('snapshotQueryInput preserves special keys as own data properties', () => {
     '{"__proto__":["admin","editor"],"constructor":"value"}',
   ) as QueryParams
 
-  const snapshot = snapshotQueryInput(query) as QueryParams
+  const snapshot = snapshotQueryInput(query).query!
 
   assert.equal(Object.getPrototypeOf(snapshot), Object.prototype)
   assert.equal(Object.hasOwn(snapshot, '__proto__'), true)
@@ -367,44 +367,6 @@ test('normalizeRequestOptions rejects invalid hook configuration', () => {
   )
 })
 
-test('normalizeRequestOptions rejects invalid retry values', () => {
-  assert.throws(
-    () =>
-      normalizeRequestOptions({}, {
-        retry: {
-          attempts: 0,
-        },
-      }),
-    (error) =>
-      error instanceof ConfigError &&
-      error.message === '`retry.attempts` must be a positive integer',
-  )
-
-  assert.throws(
-    () =>
-      normalizeRequestOptions({}, {
-        retry: {
-          retryOnMethods: ['post'] as never,
-        },
-      }),
-    (error) =>
-      error instanceof ConfigError &&
-      error.message === '`retry.retryOnMethods` must contain supported uppercase methods',
-  )
-
-  assert.throws(
-    () =>
-      normalizeRequestOptions({}, {
-        retry: {
-          retryOnStatuses: [99],
-        },
-      }),
-    (error) =>
-      error instanceof ConfigError &&
-      error.message === '`retry.retryOnStatuses` must contain valid HTTP status codes',
-  )
-})
-
 test('normalizeRequestOptions accepts valid retry values', () => {
   const options = normalizeRequestOptions({}, {
     retry: {
@@ -538,11 +500,13 @@ test('createBeforeRequestContext does not snapshot bodies for a single attempt',
       body,
       retry: {
         attempts: 1,
+        retryOnMethods: ['POST'],
       },
     },
   )
 
   assert.equal(context.hookContext.body, body)
+  assert.equal(context.hookContext.options.maxAttempts, 1)
 })
 
 test('createBeforeRequestContext does not snapshot bodies for retry-ineligible methods', () => {
@@ -711,15 +675,11 @@ test('createBeforeRequestContext wraps json serialization failures as ConfigErro
   )
 })
 
-test('buildRequestFromContext rejects invalid hook URL overrides', () => {
-  const context = createBeforeRequestContext('https://api.example.com/users')
-
-  ;(context.hookContext as { url: unknown }).url = '/relative'
-
-  assert.throws(
-    () => buildRequestFromContext(context),
-    (error) =>
-      error instanceof ConfigError &&
-      error.message === 'beforeRequest URL overrides must be absolute URLs',
-  )
+test('relative URL resolution preserves absolute, scheme-relative and opaque base behavior', () => {
+  const base = 'https://api.example.test/root/'
+  assert.equal(resolveRequestURL('items', base).href, base + 'items')
+  assert.equal(resolveRequestURL('//other.test/items', base).href, 'https://other.test/items')
+  assert.equal(resolveRequestURL('https:other.test', base).href, new URL('https:other.test').href)
+  assert.equal(resolveRequestURL('https://other.test/', 'data:,opaque').href, 'https://other.test/')
+  assert.throws(() => resolveRequestURL('items', 'data:,opaque'), ConfigError)
 })

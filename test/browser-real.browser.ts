@@ -62,7 +62,7 @@ test('real browser handles native values created in another realm', {
   }
   try {
     result = await page.evaluate(async ({ origin }) => {
-      const { createClient } = await import(`${origin}/dist/index.js`)
+      const { AbortRequestError, createClient } = await import(`${origin}/dist/index.js`)
       const {
         buildRequestFromContext,
         createBeforeRequestContext,
@@ -118,6 +118,25 @@ test('real browser handles native values created in another realm', {
         query: { source: 'foreign-signal' },
         signal: foreignAbortController.signal,
       })
+
+      // Start native fetch before cancelling so a pre-abort check cannot satisfy the test.
+      const nativeFetch = window.fetch
+      const reason = new foreign.Error('cancel iframe request')
+      window.fetch = (input, init) => {
+        const pending = nativeFetch(input, init)
+        foreignAbortController.abort(reason)
+        return pending
+      }
+      try {
+        const failure = await client.get('/query', {
+          signal: foreignAbortController.signal,
+        }).then(() => undefined, (error: unknown) => error)
+        if (!(failure instanceof AbortRequestError) || failure.cause !== reason) {
+          throw new Error('Foreign signal did not cancel the active request with its original reason')
+        }
+      } finally {
+        window.fetch = nativeFetch
+      }
 
       const bytes = new foreign.ArrayBuffer(4)
       new foreign.Uint8Array(bytes).set([1, 2, 3, 4])

@@ -540,110 +540,29 @@ test('afterResponse abort classification preserves an explicit null reason', asy
   }
 })
 
-test('external abort surfaces AbortRequestError', async () => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async (input) =>
-    new Promise((_resolve, reject) => {
-      const request = input as Request
-      if (request.signal.aborted) {
-        reject(new DOMException('Aborted', 'AbortError'))
-        return
-      }
-      request.signal.addEventListener(
-        'abort',
-        () => reject(new DOMException('Aborted', 'AbortError')),
-        { once: true },
+for (const [label, reason] of [
+  ['default', undefined],
+  ['Error', new Error('caller stopped request')],
+  ['object', { code: 'USER_NAVIGATED' }],
+] as const) {
+  test(`immediate external abort preserves the ${label} reason`, async () => {
+    const controller = new AbortController()
+    await withMockedFetch(async (input) => {
+      assert.ok(input instanceof Request)
+      const { signal } = input
+      if (signal.aborted) throw signal.reason
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }, async () => {
+      const pending = request('https://api.example.com/users', { signal: controller.signal })
+      controller.abort(reason)
+      await assert.rejects(pending, (error) =>
+        error instanceof AbortRequestError && error.cause === controller.signal.reason,
       )
     })
-
-  try {
-    const controller = new AbortController()
-    const promise = request('https://api.example.com/users', {
-      signal: controller.signal,
-    })
-
-    controller.abort()
-
-    await assert.rejects(
-      () => promise,
-      (error) => error instanceof AbortRequestError,
-    )
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('external abort with custom reason surfaces AbortRequestError', async () => {
-  const originalFetch = globalThis.fetch
-  const reason = new Error('caller stopped request')
-
-  globalThis.fetch = async (input) =>
-    new Promise((_resolve, reject) => {
-      const request = input as Request
-      if (request.signal.aborted) {
-        reject(request.signal.reason)
-        return
-      }
-      request.signal.addEventListener(
-        'abort',
-        () => reject(request.signal.reason),
-        { once: true },
-      )
-    })
-
-  try {
-    const controller = new AbortController()
-    const promise = request('https://api.example.com/users', {
-      signal: controller.signal,
-    })
-
-    controller.abort(reason)
-
-    await assert.rejects(
-      () => promise,
-      (error) =>
-        error instanceof AbortRequestError && error.cause === reason,
-    )
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('external abort with custom object reason surfaces AbortRequestError', async () => {
-  const originalFetch = globalThis.fetch
-  const reason = { code: 'USER_NAVIGATED' }
-
-  globalThis.fetch = async (input) =>
-    new Promise((_resolve, reject) => {
-      const request = input as Request
-      if (request.signal.aborted) {
-        reject(request.signal.reason)
-        return
-      }
-      request.signal.addEventListener(
-        'abort',
-        () => reject(request.signal.reason),
-        { once: true },
-      )
-    })
-
-  try {
-    const controller = new AbortController()
-    const promise = request('https://api.example.com/users', {
-      signal: controller.signal,
-    })
-
-    controller.abort(reason)
-
-    await assert.rejects(
-      () => promise,
-      (error) =>
-        error instanceof AbortRequestError && error.cause === reason,
-    )
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
+  })
+}
 
 test('external abort during response body parsing preserves custom cause', async () => {
   const originalFetch = globalThis.fetch

@@ -166,6 +166,8 @@ export interface BeforeRequestContext {
  * Context passed to `afterResponse` hooks.
  *
  * Each hook receives its own response clone. Await body reads inside the hook.
+ * For partial reads, release the reader lock and let clearfetch cancel the clone.
+ * Awaiting cancellation can block until the original stream is consumed.
  */
 export interface AfterResponseContext {
   input: string | URL

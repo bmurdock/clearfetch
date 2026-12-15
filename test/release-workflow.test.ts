@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import {
+  getPublishedIntegrity,
   verifyProvenance,
   waitForAttestationDocument,
   waitForRegistryMetadata,
@@ -14,6 +19,66 @@ interface MockRegistryResponse {
 }
 
 const releaseWorkflowURL = new URL('../.github/workflows/release.yml', import.meta.url)
+
+const lookup = {
+  packageName: '@gavoryn/clearfetch',
+  packageVersion: '1.0.8',
+  retryDelaysMs: [0],
+  sleepImpl: async () => {},
+  logError: () => {},
+}
+
+test('only an explicit missing version permits a new publication', async () => {
+  const absent = createRegistryHarness([{ status: 404 }])
+  assert.equal(await getPublishedIntegrity({ ...lookup, fetchImpl: absent.fetch }), undefined)
+  assert.equal(absent.fetchCalls(), 1)
+  for (const status of [401, 403, 500, 503, 429, 200]) {
+    const harness = createRegistryHarness([{ status, body: {} }, { status, body: {} }])
+    await assert.rejects(getPublishedIntegrity({ ...lookup, fetchImpl: harness.fetch }))
+    assert.equal(harness.fetchCalls(), [500, 503, 429].includes(status) ? 2 : 1)
+  }
+})
+
+for (const [kind, body] of [
+  ['invalid JSON', '{'],
+  ['null', 'null'],
+  ['an array', '[]'],
+  ['a scalar', '"unexpected"'],
+] as const) {
+  test(`publication lookup stops on ${kind} even if the next response would be 404`, async () => {
+    let calls = 0
+    await assert.rejects(getPublishedIntegrity({
+      ...lookup,
+      fetchImpl: async () => ++calls === 1 ? new Response(body) : new Response(null, { status: 404 }),
+    }))
+    assert.equal(calls, 1)
+  })
+}
+
+test('registry lookup retries connection and body read failures and requires the requested version', async () => {
+  let calls = 0
+  const metadata = { name: lookup.packageName, version: lookup.packageVersion, dist: { integrity: 'sha512-test' } }
+  const result = await getPublishedIntegrity({
+    ...lookup,
+    retryDelaysMs: [0, 0],
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), 'https://registry.npmjs.org/%40gavoryn%2Fclearfetch/1.0.8')
+      assert.ok(init?.signal)
+      if (++calls === 1) throw new DOMException('timed out', 'TimeoutError')
+      if (calls === 2) {
+        return new Response(new ReadableStream({
+          start(controller) { controller.error(new TypeError('connection reset')) },
+        }))
+      }
+      return new Response(JSON.stringify(metadata))
+    },
+  })
+  assert.equal(result, metadata.dist.integrity)
+  assert.equal(calls, 3)
+  const wrong = createRegistryHarness([{ status: 200, body: { ...metadata, version: 'other' } }])
+  await assert.rejects(getPublishedIntegrity({ ...lookup, fetchImpl: wrong.fetch }), /unexpected package/)
+  assert.equal(wrong.fetchCalls(), 1)
+})
 
 test('release metadata verification retries transient propagation gaps', async () => {
   const harness = createRegistryHarness([
@@ -194,8 +259,8 @@ test('release provenance verification binds artifact, workflow, tag, and commit'
   assert.doesNotThrow(() => verifyProvenance(inputs))
   for (const [overrides, message] of [
     [{ packageIntegrity: 'sha512-d3Jvbmc=' }, /SLSA subject does not match/],
-    [{ packageName: '@other/package' }, /SLSA subject does not match/],
-    [{ packageVersion: '9.9.9' }, /SLSA subject does not match/],
+    [{ packageName: '@other/package' }, /verified package/],
+    [{ packageVersion: '9.9.9' }, /verified package/],
     [{ githubRepository: 'other/repository' }, /expected release workflow/],
     [{ tagName: 'v9.9.9' }, /expected release workflow/],
     [{ githubSha: 'wrong-commit' }, /release commit/],
@@ -212,11 +277,109 @@ test('release provenance verification binds artifact, workflow, tag, and commit'
   )
 })
 
-test('release workflow invokes the tested verification module', async () => {
-  const workflow = await readFile(releaseWorkflowURL, 'utf8')
+test('only the verified npm bundle establishes release identity', () => {
+  const correct = createProvenanceInputs()
+  const wrong = createProvenanceInputs({ workflowPath: 'other.yml' })
+  const document = { attestations: correct.auditReport.verified[0]!.attestationBundles }
+  assert.throws(() => verifyProvenance({ ...wrong, ...{ document } }), /expected release workflow/)
+  for (const auditReport of [
+    document,
+    { ...correct.auditReport, invalid: [{}] },
+    { ...correct.auditReport, missing: [{}] },
+    { ...correct.auditReport, verified: [] },
+    { ...correct.auditReport, verified: [{ ...correct.auditReport.verified[0], attestationBundles: [] }] },
+  ]) {
+    assert.throws(() => verifyProvenance({ ...correct, auditReport }))
+  }
+})
 
-  assert.match(workflow, /node scripts\/verify-release\.mjs registry-metadata/)
-  assert.match(workflow, /node scripts\/verify-release\.mjs attestation/)
+test('release verification rejects conflicting SLSA bundles in either order', () => {
+  const inputs = createProvenanceInputs()
+  const other = createProvenanceInputs({ workflowPath: '.github/workflows/other.yml' })
+  const bundles = inputs.auditReport.verified[0]!.attestationBundles
+  bundles.push(...other.auditReport.verified[0]!.attestationBundles)
+  assert.throws(() => verifyProvenance(inputs), /exactly one verified SLSA/)
+  bundles.reverse()
+  assert.throws(() => verifyProvenance(inputs), /exactly one verified SLSA/)
+})
+
+test('release verification allows other predicates alongside one SLSA bundle', () => {
+  const inputs = createProvenanceInputs()
+  const bundles = inputs.auditReport.verified[0]!.attestationBundles
+  bundles.unshift({ ...bundles[0]!, predicateType: 'https://example.com/other' })
+  assert.doesNotThrow(() => verifyProvenance(inputs))
+})
+
+test('GitHub Release requires a successful publish job', async () => {
+  const workflow = (await readFile(releaseWorkflowURL, 'utf8')).replaceAll('\r\n', '\n')
+  const release = workflow.match(/^  github-release:\s*\n((?:    .*\n)+)/m)?.[1]
+  assert.ok(release)
+  assert.match(release, /^    needs: publish\s*$/m)
+  assert.match(release, /^    if: github\.event_name == 'push'\s*$/m)
+  assert.doesNotMatch(workflow, /^ +npm view .*\|\| true/m)
+})
+
+test('publish runs provenance verification and propagates a failed audit', {
+  skip: process.platform === 'win32' && 'The release job runs under Bash on Linux',
+}, async (t) => {
+  const workflow = (await readFile(releaseWorkflowURL, 'utf8')).replaceAll('\r\n', '\n')
+  const publish = workflow.match(/^  publish:\n((?:    .*\n|\n)+)/m)?.[1]
+  assert.ok(publish)
+  assert.match(publish, /^    if: github\.event_name == 'push'\s*$/m)
+  const step = publish.split(/^      - /m).find((part) => part.includes('verify-release.mjs publication-state'))
+  assert.ok(step)
+  assert.doesNotMatch(publish, /^    continue-on-error: true/m)
+  assert.doesNotMatch(step, /^        (?:if:|continue-on-error: true)/m)
+  const block = step.match(/^        run: \|\n((?:          .*\n|\n)+)/m)?.[1]
+  assert.ok(block)
+  const script = block.replace(/^          /gm, '')
+  const start = script.indexOf('\nexport PACKAGE_NAME PACKAGE_VERSION\n')
+  assert.notEqual(start, -1)
+
+  // Run the actual job after artifact validation. Only the final verifier runs
+  // real Node code. The shell has no npm, credentials or network commands.
+  const stubs = await readFile(new URL('./helpers/publish-fixture.sh', import.meta.url), 'utf8')
+  for (const scenario of ['success', 'failed audit', 'wrong workflow']) {
+    const fixture = scenario === 'wrong workflow'
+      ? createProvenanceInputs({ workflowPath: 'wrong.yml' })
+      : createProvenanceInputs()
+    const cwd = await mkdtemp(join(tmpdir(), 'clearfetch-publish-'))
+    t.after(() => rm(cwd, { recursive: true, force: true }))
+    const result = spawnSync('/bin/bash', ['-e', '-c', stubs + script.slice(start)], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: {
+        PATH: '',
+        NODE_EXE: process.execPath,
+        VERIFY_SCRIPT: fileURLToPath(new URL('../scripts/verify-release.mjs', import.meta.url)),
+        TARBALL: 'fixture.tgz',
+        ACTUAL_INTEGRITY: fixture.packageIntegrity,
+        PACKAGE_NAME: fixture.packageName,
+        PACKAGE_VERSION: fixture.packageVersion,
+        TAG_NAME: fixture.tagName,
+        GITHUB_REPOSITORY: fixture.githubRepository,
+        GITHUB_SHA: fixture.githubSha,
+        AUDIT_REPORT: JSON.stringify(fixture.auditReport),
+        AUDIT_STATUS: scenario === 'failed audit' ? '1' : '0',
+      },
+    })
+    assert.ifError(result.error)
+    const steps = ['publication-state', 'publish', 'registry-metadata', 'audit']
+    if (scenario === 'failed audit') {
+      assert.equal(result.status, 1)
+      assert.deepEqual(result.stderr.trim().split('\n'), steps)
+      continue
+    }
+    assert.deepEqual(result.stderr.split('\n').slice(0, 5), [...steps, 'attestation'])
+    if (scenario === 'success') {
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /npm provenance matches/)
+    } else {
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /expected release workflow/)
+    }
+  }
 })
 
 function createRegistryHarness(responses: MockRegistryResponse[]) {
@@ -248,6 +411,7 @@ function createProvenanceInputs({
   const expectedRepository = `https://github.com/${githubRepository}`
   const expectedRef = `refs/tags/${tagName}`
   const statement = {
+    predicateType: 'https://slsa.dev/provenance/v1',
     subject: [{
       name: 'pkg:npm/%40gavoryn/clearfetch@1.0.8',
       digest: { sha512: digestBytes.toString('hex') },
@@ -273,14 +437,21 @@ function createProvenanceInputs({
   }
 
   return {
-    document: {
-      attestations: [{
-        predicateType: 'https://slsa.dev/provenance/v1',
-        bundle: {
-          dsseEnvelope: {
-            payload: Buffer.from(JSON.stringify(statement)).toString('base64'),
+    auditReport: {
+      invalid: [],
+      missing: [],
+      verified: [{
+        name: packageName,
+        version: packageVersion,
+        attestationBundles: [{
+          predicateType: statement.predicateType,
+          bundle: {
+            dsseEnvelope: {
+              payload: Buffer.from(JSON.stringify(statement)).toString('base64'),
+              signatures: [{ sig: 'fixture' }],
+            },
           },
-        },
+        }],
       }],
     },
     packageIntegrity,

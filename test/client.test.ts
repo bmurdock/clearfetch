@@ -6,6 +6,21 @@ import { createClient } from '../src/index.js'
 import { request } from '../src/request.js'
 import { withMockedFetch } from './helpers/mock-fetch.js'
 
+test('client method helpers send the corresponding HTTP verb', async () => {
+  const client = createClient()
+  const methods: string[] = []
+  await withMockedFetch(async (input) => {
+    assert.ok(input instanceof Request)
+    methods.push(input.method)
+    return new Response(null, { status: 204 })
+  }, async () => {
+    for (const method of ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const) {
+      await client[method]('https://example.test/items', { responseType: 'text' })
+    }
+  })
+  assert.deepEqual(methods, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+})
+
 test('extended clients scope inherited credential headers to their parent origin', async () => {
   const seen: Headers[] = []
   const parent = createClient({
@@ -77,39 +92,6 @@ test('createClient rejects invalid defaults during construction', () => {
       error instanceof ConfigError &&
       error.message === '`baseURL` must be a string or URL',
   )
-})
-
-test('createClient resolves baseURL and extend merges headers', async () => {
-  const originalFetch = globalThis.fetch
-  const requests: Request[] = []
-
-  globalThis.fetch = async (request) => {
-    requests.push(request as Request)
-    return new Response(JSON.stringify({ ok: true }))
-  }
-
-  try {
-    const client = createClient({
-      baseURL: 'https://api.example.com',
-      headers: {
-        Accept: 'application/json',
-      },
-    })
-
-    const authed = client.extend({
-      headers: {
-        Authorization: 'Bearer token',
-      },
-    })
-
-    await authed.get('/users')
-
-    assert.equal(requests[0]?.url, 'https://api.example.com/users')
-    assert.equal(requests[0]?.headers.get('accept'), 'application/json')
-    assert.equal(requests[0]?.headers.get('authorization'), 'Bearer token')
-  } finally {
-    globalThis.fetch = originalFetch
-  }
 })
 
 test('request throws HttpError for non-2xx responses', async () => {
@@ -255,41 +237,26 @@ test('request-level headers override client defaults on collisions', async () =>
   }
 })
 
-test('extend preserves parent defaults unless child overrides them', async () => {
-  const originalFetch = globalThis.fetch
-  const requests: Request[] = []
-
-  globalThis.fetch = async (input) => {
-    requests.push(input as Request)
+test('extend inherits base URL and response mode and merges parent and child headers', async () => {
+  const client = createClient({
+    baseURL: 'https://api.example.com',
+    responseType: 'text',
+    headers: { Accept: 'text/plain', 'X-Parent': 'parent' },
+  })
+  const child = client.extend({
+    headers: { Authorization: 'Bearer token', 'X-Child': 'child' },
+  })
+  await withMockedFetch(async (input) => {
+    assert.ok(input instanceof Request)
+    assert.equal(input.url, 'https://api.example.com/users')
+    assert.equal(input.headers.get('accept'), 'text/plain')
+    assert.equal(input.headers.get('x-parent'), 'parent')
+    assert.equal(input.headers.get('authorization'), 'Bearer token')
+    assert.equal(input.headers.get('x-child'), 'child')
     return new Response('child text response')
-  }
-
-  try {
-    const client = createClient({
-      baseURL: 'https://api.example.com',
-      responseType: 'text',
-      headers: {
-        Accept: 'text/plain',
-        'X-Parent': 'parent',
-      },
-    })
-
-    const child = client.extend({
-      headers: {
-        'X-Child': 'child',
-      },
-    })
-
-    const result = await child.get<string>('/users')
-
-    assert.equal(result, 'child text response')
-    assert.equal(requests[0]?.url, 'https://api.example.com/users')
-    assert.equal(requests[0]?.headers.get('accept'), 'text/plain')
-    assert.equal(requests[0]?.headers.get('x-parent'), 'parent')
-    assert.equal(requests[0]?.headers.get('x-child'), 'child')
-  } finally {
-    globalThis.fetch = originalFetch
-  }
+  }, async () => {
+    assert.equal(await child.get('/users'), 'child text response')
+  })
 })
 
 test('createClient snapshots defaults against later external mutation', async () => {
@@ -431,5 +398,94 @@ test('method helpers preserve prototype-backed and non-enumerable options', asyn
     assert.equal(await createClient().get('https://api.example.com/items', options), '"fixture"')
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('all POST entry points serialize inherited JSON once and reject conflicting bodies', async () => {
+  let reads = 0
+  class Options {
+    readonly method = 'POST'
+    get json() { return { id: ++reads } }
+  }
+  const url = 'https://example.test/jobs'
+  const client = createClient()
+  const bodies: string[] = []
+  await withMockedFetch(async (input) => {
+    const outgoing = input as Request
+    assert.equal(outgoing.headers.get('content-type'), 'application/json')
+    bodies.push(await outgoing.text())
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await request(url, new Options())
+    await client.request(url, new Options())
+    await client.post(url, new Options())
+    await assert.rejects(client.post(url, Object.assign(new Options(), { body: 'raw' }) as never), ConfigError)
+    await assert.rejects(client.get(url, new Options() as never), ConfigError)
+    await assert.rejects(client.post(url, { json: undefined }), ConfigError)
+  })
+  assert.deepEqual(bodies, ['{"id":1}', '{"id":2}', '{"id":3}'])
+  assert.equal(reads, 3)
+})
+
+test('normalization validates and executes the same accessor values', async () => {
+  const reads: Record<string, number> = {}
+  function once<T>(name: string, value: T): T {
+    reads[name] = (reads[name] ?? 0) + 1
+    assert.equal(reads[name], 1, name)
+    return value
+  }
+  const methods: 'POST'[] = ['POST']
+  Object.defineProperty(methods, 0, { get: () => once('method entry', 'POST') })
+  const hooks = [() => {}]
+  Object.defineProperty(hooks, 0, { get: () => once('hook entry', () => {}) })
+  let attempts = 0
+  await withMockedFetch(async (input) => {
+    const outgoing = input as Request
+    assert.equal(outgoing.url, 'https://example.test/?token=first')
+    assert.equal(await outgoing.text(), 'body')
+    return new Response('ok', { status: ++attempts === 1 ? 503 : 200 })
+  }, async () => {
+    const result = await createClient().post('https://example.test/', {
+      get body() { return once('body', 'body') },
+      get query() { return once('query', { token: 'first' }) },
+      get responseType() { return once('mode', 'text' as const) },
+      get timeout() { return once('timeout', 5000) },
+      get parseJson() { return once('parser', JSON.parse) },
+      get hooks() { return once('hooks', { beforeRequest: hooks }) },
+      retry: {
+        get attempts() { return once('attempts', 2) },
+        get retryOnMethods() { return once('methods', methods) },
+        get retryOnStatuses() { return once('statuses', [503]) },
+        backoffMs: 0,
+      },
+    })
+    assert.equal(result, 'ok')
+  })
+  assert.equal(attempts, 2)
+})
+
+test('client creation and extension read default accessors once', async () => {
+  for (const extend of [false, true]) {
+    const reads = new Set<string>()
+    function once<T>(key: string, value: T): T {
+      assert.equal(reads.has(key), false, key)
+      reads.add(key)
+      return value
+    }
+    const defaults = {
+      get baseURL() { return once('url', 'https://example.test') },
+      get headers() { return once('headers', { accept: 'text/plain' }) },
+      get timeout() { return once('timeout', 5000) },
+      get responseType() { return once('mode', 'text' as const) },
+      get parseJson() { return once('parser', JSON.parse) },
+      get retry() { return once('retry', { attempts: 1 }) },
+      get hooks() { return once('hooks', {
+        get beforeRequest() { return once('beforeRequest', [() => {}]) },
+      }) },
+    }
+    const client = extend ? createClient().extend(defaults) : createClient(defaults)
+    await withMockedFetch(async () => new Response('ok'), async () => {
+      assert.equal(await client.get('/'), 'ok')
+    })
   }
 })
