@@ -5,6 +5,28 @@ the matching `vX.Y.Z` tag to publish to npm and a GitHub Release to exist.
 Versions `1.0.0` and `1.0.1` predate the GitHub Release record requirement;
 their npm publications and Git tags remain the historical release evidence.
 
+## Unreleased
+
+### Behavior changes
+
+- Give each `beforeRequest` hook an inspection copy of mutable replayable
+  body data on access. Preserve `File.lastModified` in form data copies on
+  every attempt. In-place edits previously changed outgoing payloads.
+  Native streams remain single-use. See the [migration guide](./MIGRATION.md).
+- Reject non-string request targets and base URLs unless they are native
+  URL objects, including those from other browser realms.
+- Isolate `onError` context field assignments between observers while
+  preserving the original error, request and response objects.
+
+### Maintenance
+
+- Handle retries directly in the attempt loop and move client construction
+  into the public client module. Keep hook failures outside transport retries.
+- Restrict attestation readiness requests to the public npm registry over
+  HTTPS and reject redirects. Enforce root-only package exports and check
+  additional npm lifecycle events.
+- Document how to [choose tests by risk](./CONTRIBUTING.md#testing-strategy).
+
 ## 4.0.1
 
 ### Fixes

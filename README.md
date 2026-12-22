@@ -208,9 +208,10 @@ Streaming request bodies are rejected when the request method is
 eligible for multiple attempts. Retries are a convenience for bounded cases,
 not a general resilience framework.
 Retried `FormData` preserves field values and file contents, names, and media
-types, but native multipart boundary encoding is not guaranteed to be
-byte-for-byte identical between attempts. Pre-serialize a body when exact bytes
-are part of an application signature or idempotency scheme.
+types. Each `beforeRequest` hook sees the original `File.lastModified` value,
+including on retries. This timestamp is local metadata. Native multipart
+encoding can use a different boundary on each attempt. Pre-serialize a body
+when exact bytes are part of an application signature or idempotency scheme.
 
 ### Abort a request
 
@@ -283,9 +284,20 @@ hooks still observe the original normalization failure.
 Hook scope is intentionally narrow:
 
 - `beforeRequest` may mutate headers and may replace the URL with a final absolute URL
-- `beforeRequest` can inspect the prepared body, including serialized JSON. Supply payloads through the request's `body` or `json` option
+- `beforeRequest` can inspect the prepared body, including serialized JSON. Supply the final payload through the request's `body` or `json` option
 - `afterResponse` and `onError` are observational only apart from throwing
 - `context.options` is read-only hook metadata, including the query record and its arrays
+
+**Changed since 4.0.1.** Each hook that reads mutable, replayable body data
+gets its own inspection copy. Editing form fields, search parameters or bytes
+in that copy leaves the upload, later hooks and retries unchanged. Binary
+views expose the selected bytes as a `Uint8Array`. Avoid reading large bodies
+in hooks that only need headers. A `ReadableStream` remains the original
+single-use stream. Reading, locking or cancelling it can prevent the upload.
+
+Each `onError` observer receives a separate shallow context. Reassigning its
+fields cannot replace the failure seen by later observers. The error, request
+and response objects keep their identities. Treat them as shared values.
 
 Client hooks run before request hooks. Within each client or request hook list,
 hooks run in definition order. `onError` hooks are awaited and are not raced
@@ -474,7 +486,7 @@ const user = User.parse(data)
 - Invalid request abort signals fail with `ConfigError`; native signals from another browser realm remain supported.
 - Hook, request-normalization, retry rebuild, and request-construction failures are not wrapped as `NetworkError`.
 - Each `afterResponse` hook receives an independently readable cloned `Response` for safe inspection.
-- Relative request inputs require `baseURL`.
+- Request targets and `baseURL` must be strings or native `URL` objects. Other values fail with `ConfigError` before fetch. Relative strings require `baseURL`.
 - `beforeRequest` may override the URL only with a final absolute `URL`, including a `URL` created in another browser realm.
 - `beforeRequest` may mutate headers, but hook option metadata is read-only.
 - Retry support is opt-in and conservative by default.
@@ -561,6 +573,9 @@ The public package surface is intentionally narrow:
 
 ## Development
 
+See the [testing strategy](https://github.com/bmurdock/clearfetch/blob/main/CONTRIBUTING.md#testing-strategy)
+for choosing checks by risk and reporting the limits of local evidence.
+
 - `npm run check:lockfile`: validate the public registry origin, integrity, development-only scope, and reviewed install-script allowlist before installing dependencies
 - `npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org`: install locked development dependencies with lifecycle scripts disabled
 - `npm run build`: compile the package into `dist/`
@@ -568,7 +583,7 @@ The public package surface is intentionally narrow:
 - `npm run benchmark:smoke`: run every benchmark scenario with minimal sampling to verify the harness
 - `npm run check:dependency-audit`: fail on moderate-or-higher known dependency advisories
 - `npm run check:dependency-signatures`: verify installed-package registry signatures and attestations
-- `npm run check:package-metadata`: validate publish metadata and zero-runtime-dependency posture
+- `npm run check:package-metadata`: check the root-only export map, built entry points, absence of runtime dependencies and npm lifecycle hooks
 - `npm run check:pack-smoke`: smoke-test the packed tarball from a clean temporary install
 - `npm run check:publish-dry-run`: dry-run unpublished workspace versions; pass a retained `.tgz` to compare exact registry integrity for an existing version, or use `-- --allow-existing` only for non-publishing validation
 - `npm run lint`: run TypeScript static checks
