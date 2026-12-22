@@ -5,23 +5,30 @@ the matching `vX.Y.Z` tag to publish to npm and a GitHub Release to exist.
 Versions `1.0.0` and `1.0.1` predate the GitHub Release record requirement;
 their npm publications and Git tags remain the historical release evidence.
 
-## Unreleased
+## 5.0.0
 
-### Behavior changes
+### Breaking changes
 
-- Give each `beforeRequest` hook an inspection copy of mutable replayable
-  body data on access. Preserve `File.lastModified` in form data copies on
-  every attempt. In-place edits previously changed outgoing payloads.
-  Native streams remain single-use. See the [migration guide](./MIGRATION.md).
+- Give each `beforeRequest` hook its own inspection copy of mutable replayable
+  body data. In-place edits no longer change the upload. Prepare the final
+  payload before calling clearfetch. Native streams remain single-use.
+  See the [migration guide](./MIGRATION.md#migrate-from-4x-to-500).
 - Reject non-string request targets and base URLs unless they are native
   URL objects, including those from other browser realms.
 - Isolate `onError` context field assignments between observers while
   preserving the original error, request and response objects.
 
+### Fixes
+
+- Preserve `File.lastModified`, including zero, in form data copies on every attempt.
+- Match hook inspection to the native encoding of custom `URLSearchParams`
+  bodies on single-attempt requests.
+
 ### Maintenance
 
 - Handle retries directly in the attempt loop and move client construction
   into the public client module. Keep hook failures outside transport retries.
+- Wait separately for npm metadata and tarball availability after publishing.
 - Restrict attestation readiness requests to the public npm registry over
   HTTPS and reject redirects. Enforce root-only package exports and check
   additional npm lifecycle events.
