@@ -4,6 +4,9 @@ Describe the change and why it exists.
 
 ## Validation
 
+Which caller or release failure would these checks catch? Include the runtime,
+results and any unverified cases. See the [testing strategy](https://github.com/bmurdock/clearfetch/blob/main/CONTRIBUTING.md#testing-strategy).
+
 - [ ] `npm run lint`
 - [ ] `npm test`
 - [ ] `npm run test:browser-real` when browser or web-platform behavior changes

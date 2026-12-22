@@ -45,22 +45,20 @@ function hasEntries(value) {
 }
 
 function assertNoLifecycleScripts(packageConfig) {
-  const lifecycleScripts = [
-    'preinstall',
-    'install',
-    'postinstall',
-    'prepare',
-    'prepack',
-    'postpack',
-    'prepublish',
-    'prepublishOnly',
-  ]
   const scripts = packageConfig.scripts
 
   if (scripts === undefined) {
     return
   }
 
+  const lifecycleScripts = new Set([
+    'install', 'prepare', 'publish', 'prepublishOnly', 'version', 'dependencies',
+  ])
+  // npm also runs matching pre/post hooks for explicitly invoked scripts.
+  for (const name of [...lifecycleScripts, 'pack', ...Object.keys(scripts)]) {
+    lifecycleScripts.add(`pre${name}`)
+    lifecycleScripts.add(`post${name}`)
+  }
   for (const scriptName of lifecycleScripts) {
     if (Object.hasOwn(scripts, scriptName)) {
       throw new Error(`lifecycle script \`${scriptName}\` is not allowed`)
@@ -87,8 +85,12 @@ function assertPublishWhitelist(packageConfig) {
   }
 
   const rootExport = packageConfig.exports?.['.']
-  if (rootExport === undefined || typeof rootExport !== 'object') {
-    throw new Error('root export map is required')
+  if (
+    rootExport === null || typeof rootExport !== 'object' ||
+    Object.keys(packageConfig.exports).length !== 1 ||
+    Object.keys(rootExport).some(key => key !== 'types' && key !== 'import')
+  ) {
+    throw new Error('only the root export with types and import conditions is allowed')
   }
 
   if (

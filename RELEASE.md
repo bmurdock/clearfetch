@@ -26,7 +26,11 @@ version metadata and another six minutes for the tarball to become available.
 Each request has a separate five-second timeout. The workflow checks both
 registry integrity and the downloaded tarball against the verified artifact
 before installing the package. An integrity mismatch stops the release.
-The attestation availability probe carries no trust. The publish job requires npm 11.12.0 or newer for
+Metadata, tarball and attestation readiness requests use HTTPS on
+`registry.npmjs.org` and reject redirects. The verifier rejects credentials
+and other origins in registry-supplied download URLs before issuing a request
+to those URLs. The attestation probe establishes availability only.
+The publish job requires npm 11.12.0 or newer for
 `npm audit signatures --json --include-attestations`. It checks the signed
 subject, workflow, tag and commit in the matching package's verified bundle
 from that successful audit. Missing, invalid or ambiguous audit evidence
@@ -77,7 +81,7 @@ That dry-run path should verify:
 - lockfile validation before a lifecycle-script-free install
 - lint, unit and Node HTTP tests, browser-like tests, build, benchmark smoke, and TypeScript 5.0, 6.0, and 7.x declaration checks
 - dependency advisory, registry-signature, and attestation checks
-- package metadata with `npm run check:package-metadata`
+- root-only exports, built entry points, no runtime dependencies and no npm lifecycle hooks with `npm run check:package-metadata`
 - packed artifact behavior with `npm run check:pack-smoke -- --retain`
 - exact-artifact publishability with `npm run check:publish-dry-run -- release-artifact/gavoryn-clearfetch-X.Y.Z.tgz`, with `X.Y.Z` replaced by the candidate version, which uses the public npm registry explicitly, dry-runs unpublished versions, and compares byte integrity for an existing version
 - upload of the verified tarball as a short-lived immutable workflow artifact

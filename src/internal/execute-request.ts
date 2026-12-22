@@ -1,38 +1,32 @@
 import {
   AbortRequestError,
   ConfigError,
-  HttpClientError,
   HttpError,
-  TimeoutError,
 } from '../errors.js'
 import type {
   AfterResponseContext,
   AfterResponseHook,
   ClientDefaults,
   ErrorContext,
-  HttpClient,
   OnErrorHook,
   RequestMethod,
   RequestOptions,
   ResponseType,
 } from '../types.js'
-import {
-  mergeClientDefaults,
-  snapshotClientDefaults,
-} from './client-defaults.js'
-import { normalizeExecutionError } from './normalize-error.js'
+import { isRequestAbort, normalizeExecutionError } from './normalize-error.js'
 import {
   buildRequestFromContext,
   createBeforeRequestContext,
   createBeforeRequestContextFromSnapshot,
+  createBeforeRequestHookView,
   snapshotBeforeRequestContext,
   type BeforeRequestContextSnapshot,
   type ExecutionBeforeRequestContext,
 } from './normalize-request.js'
 import { mergeHooks, normalizeOnErrorHooks } from './hooks.js'
 import { parseResponse } from './parse-response.js'
+import { copyEncodedForm } from './platform-values.js'
 import {
-  getEffectiveRetryAttempts,
   getRetryDelay,
   shouldRetryError,
   shouldRetryStatus,
@@ -44,6 +38,7 @@ import {
 } from './timeout-controller.js'
 
 type FetchLike = typeof fetch
+type AttemptTimeout = ReturnType<typeof createTimeoutController>
 
 export async function executeRequest<T = unknown>(
   input: string | URL,
@@ -56,7 +51,6 @@ export async function executeRequest<T = unknown>(
   // full execution context per attempt so hook mutations do not leak across retries.
   let initialContext: ExecutionBeforeRequestContext | undefined
   let contextSnapshot: BeforeRequestContextSnapshot | undefined
-  let maxAttempts: number
   let observers: OnErrorHook[] | undefined
   // Capture valid observers before other hook validation can fail. Never
   // re-read caller-owned hooks to report a later preparation failure.
@@ -69,11 +63,7 @@ export async function executeRequest<T = unknown>(
   }
   try {
     initialContext = createBeforeRequestContext(input, defaults, options, 1, method, resolveHooks)
-    maxAttempts = getEffectiveRetryAttempts(
-      initialContext.normalizedOptions.method,
-      initialContext.normalizedOptions.retry,
-    )
-    if (maxAttempts > 1) {
+    if (initialContext.hookContext.options.maxAttempts > 1) {
       contextSnapshot = snapshotBeforeRequestContext(initialContext)
     }
   } catch (error) {
@@ -84,205 +74,127 @@ export async function executeRequest<T = unknown>(
     throw error
   }
 
-  let lastError: HttpClientError | undefined
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    let context: ExecutionBeforeRequestContext
-    if (attempt === 1) {
-      context = initialContext
-    } else {
-      try {
-        if (contextSnapshot === undefined) {
-          throw new ConfigError('Retry context snapshot is unavailable')
-        }
-        context = createBeforeRequestContextFromSnapshot(contextSnapshot, attempt)
-      } catch (error) {
-        await runOnErrorHooks({
-          input,
-          error,
-        }, initialContext.normalizedOptions.hooks.onError)
-        throw error
-      }
-    }
+  const { maxAttempts } = initialContext.hookContext.options
+  const { hooks, method: verb, retry, signal, timeout: timeoutMs } = initialContext.normalizedOptions
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let context: ExecutionBeforeRequestContext | undefined
+    let request: Request | undefined
+    let response: Response | undefined
+    let timeout: AttemptTimeout | undefined
 
     try {
+      context = attempt === 1 || contextSnapshot === undefined
+        ? initialContext
+        : createBeforeRequestContextFromSnapshot(contextSnapshot, attempt)
+      const { options: metadata } = context.hookContext
       try {
         await runBeforeRequestHooks(context)
       } catch (error) {
-        const signal = context.normalizedOptions.signal
-        const propagatedError = signal?.aborted === true
-          ? new AbortRequestError(
-              'Request was aborted',
-              signal.reason !== undefined ? signal.reason : error,
-            )
-          : error
-        await runOnErrorHooks({
-          input,
-          error: propagatedError,
-          options: context.hookContext.options,
-        }, context.normalizedOptions.hooks.onError)
-        throw propagatedError
+        if (!signal?.aborted) throw error
+        throw new AbortRequestError(
+          'Request was aborted',
+          signal.reason !== undefined ? signal.reason : error,
+        )
       }
 
-      const afterResponseHooks = context.normalizedOptions.hooks.afterResponse
+      // Cancel the original tee branch before native fetch aborts it. On
+      // Node 22 the reverse order can leak an unhandled rejection.
       let pendingResponse: Response | undefined
-      const timeout = createTimeoutController(
-        context.normalizedOptions.signal,
-        context.normalizedOptions.timeout,
-        // Cancel the original tee branch before native fetch aborts it. On
-        // Node 22 the reverse order can leak an unhandled rejection.
-        afterResponseHooks.length === 0 ? undefined : () => {
-          if (pendingResponse !== undefined) cancelResponseBody(pendingResponse)
-        },
-      )
+      timeout = createTimeoutController(signal, timeoutMs, hooks.afterResponse.length === 0
+        ? undefined
+        : () => { if (pendingResponse !== undefined) cancelResponseBody(pendingResponse) })
+      request = buildRequestFromContext(context, timeout.signal)
+      timeout.retainRequest(request)
 
       try {
-        let request: Request
-        try {
-          request = buildRequestFromContext(context, timeout.signal)
-          timeout.retainRequest(request)
-        } catch (error) {
-          await runOnErrorHooks({
-            input,
-            error,
-            options: context.hookContext.options,
-          }, context.normalizedOptions.hooks.onError)
+        response = await fetchImpl(request)
+      } catch (cause) {
+        const error = normalizeAttemptError(cause, request, timeout, timeoutMs)
+        if (!shouldRetryError(error, verb, retry, attempt)) {
+          if (error instanceof HttpError) response = error.response
           throw error
         }
-
-        const response = await fetchWithHandling({
-          attempt,
-          context,
-          fetchImpl,
-          input,
-          request,
-          timeout,
-        })
-
-        if (afterResponseHooks.length > 0) {
-          pendingResponse = response
-          try {
-            await runAfterResponseHooks({
-              input,
-              request,
-              response,
-              options: context.hookContext.options,
-            }, afterResponseHooks)
-          } catch (error) {
-            const propagatedError =
-              normalizeAttemptAbort({
-                context,
-                error,
-                request,
-                timeout,
-              }) ?? error
-            abandonResponse(timeout, response)
-            await runOnErrorHooks({
-              input,
-              error: propagatedError,
-              options: context.hookContext.options,
-              request,
-              response,
-            }, context.normalizedOptions.hooks.onError)
-            throw propagatedError
-          } finally {
-            pendingResponse = undefined
-          }
-
-          const abortError = normalizeAttemptAbort({
-            context,
-            error: request.signal.reason,
-            request,
-            timeout,
-          })
-          if (abortError !== undefined) {
-            abandonResponse(timeout, response)
-            await runOnErrorHooks({
-              input,
-              error: abortError,
-              options: context.hookContext.options,
-              request,
-              response,
-            }, context.normalizedOptions.hooks.onError)
-            throw abortError
-          }
-        }
-
-        const result = await parseWithHandling<T>({
-          attempt,
-          context,
-          input,
-          request,
-          response,
-          timeout,
-        })
-        if (context.normalizedOptions.responseType === 'raw') {
-          timeout.retainExternalAbort(response.body, request)
-        }
-        return result
-      } catch (error) {
-        if (error instanceof RetrySignal) {
-          lastError = error.error
-          continue
-        }
-        throw error
-      } finally {
-        timeout.cleanup()
+        await waitForRetry(context, timeout, attempt)
+        continue
       }
+
+      if (hooks.afterResponse.length > 0) {
+        pendingResponse = response
+        try {
+          await runAfterResponseHooks({ input, request, response, options: metadata }, hooks.afterResponse)
+          if (request.signal.aborted) throw request.signal.reason
+        } catch (cause) {
+          const error = request.signal.aborted
+            ? normalizeAttemptError(cause, request, timeout, timeoutMs)
+            : cause
+          abandonResponse(timeout, response)
+          throw error
+        } finally {
+          pendingResponse = undefined
+        }
+      }
+
+      if (!response.ok && shouldRetryStatus(response, verb, retry, attempt)) {
+        abandonResponse(timeout, response)
+        await waitForRetry(context, timeout, attempt)
+        continue
+      }
+
+      const { responseType, parseJson } = context.normalizedOptions
+      let result
+      try {
+        result = await waitForResultOrAbort(
+          parseResponse<T>({ request, response, responseType, parseJson }),
+          request.signal,
+        )
+      } catch (cause) {
+        const error = normalizeAttemptError(cause, request, timeout, timeoutMs, isRequestAbort(request.signal, cause))
+        if (!shouldRetryError(error, verb, retry, attempt)) {
+          if (error instanceof HttpError) response = error.response
+          throw error
+        }
+        await waitForRetry(context, timeout, attempt)
+        continue
+      }
+      if (responseType === 'raw') timeout.retainExternalAbort(response.body, request)
+      return result as T | Response | string | Blob | ArrayBuffer | undefined
     } catch (error) {
-      if (error instanceof HttpClientError) {
-        lastError = error
-      }
+      const failure: ErrorContext = context === undefined
+        ? { input, error }
+        : { input, error, options: context.hookContext.options }
+      if (request !== undefined) failure.request = request
+      if (response !== undefined) failure.response = response
+      await runOnErrorHooks(failure, hooks.onError)
       throw error
+    } finally {
+      timeout?.cleanup()
     }
   }
 
-  throw lastError ?? new ConfigError('Request execution ended without a result')
-}
-
-export function createClient(
-  defaults: ClientDefaults = {},
-): HttpClient<ResponseType> {
-  // Snapshot defaults once so client behavior does not drift if caller-owned
-  // objects are mutated after client creation.
-  return createClientFromSnapshot(snapshotClientDefaults(defaults))
-}
-
-function createClientFromSnapshot(frozenDefaults: ClientDefaults): HttpClient<ResponseType> {
-  return {
-    request: <T = unknown>(input: string | URL, options?: RequestOptions) =>
-      executeRequest<T>(input, frozenDefaults, options),
-    get: createMethodCaller(frozenDefaults, 'GET'),
-    post: createMethodCaller(frozenDefaults, 'POST'),
-    put: createMethodCaller(frozenDefaults, 'PUT'),
-    patch: createMethodCaller(frozenDefaults, 'PATCH'),
-    delete: createMethodCaller(frozenDefaults, 'DELETE'),
-    head: createMethodCaller(frozenDefaults, 'HEAD'),
-    options: createMethodCaller(frozenDefaults, 'OPTIONS'),
-    extend: (childDefaults: ClientDefaults) =>
-      createClientFromSnapshot(mergeClientDefaults(frozenDefaults, childDefaults)),
-  } as HttpClient<ResponseType>
-}
-
-function createMethodCaller(
-  defaults: ClientDefaults,
-  method: RequestMethod,
-): HttpClient<ResponseType>['get'] {
-  return <T = unknown>(
-    input: string | URL,
-    options: RequestOptions = {},
-  ) => executeRequest<T>(input, defaults, options, fetch, method)
+  throw new ConfigError('Request execution ended without a result')
 }
 
 async function runBeforeRequestHooks(
   context: ExecutionBeforeRequestContext,
 ): Promise<void> {
-  const signal = context.normalizedOptions.signal
-  for (const hook of context.normalizedOptions.hooks.beforeRequest) {
+  const { body, hooks, signal } = context.normalizedOptions
+  let encodedForm: string | undefined
+  if (
+    hooks.beforeRequest.length > 0 && !signal?.aborted &&
+    body instanceof URLSearchParams && body.toString !== URLSearchParams.prototype.toString
+  ) {
+    // Node honors a custom stringifier, while browsers serialize the entries.
+    // Use Fetch's body extraction once for both the upload and every hook.
+    // Response.text() would strip a leading UTF-8 byte order mark.
+    const bytes = await new Response(body).arrayBuffer()
+    encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+    context.normalizedOptions.body = copyEncodedForm(encodedForm)
+  }
+  for (const hook of hooks.beforeRequest) {
     if (signal?.aborted === true) {
       throw signal.reason
     }
-    const result = hook(context.hookContext)
+    const result = hook(createBeforeRequestHookView(context.hookContext, encodedForm))
     if (signal === undefined) {
       await result
     } else {
@@ -322,7 +234,8 @@ async function runOnErrorHooks(
   hooks: OnErrorHook[],
 ): Promise<void> {
   for (const hook of hooks) {
-    await hook(context)
+    // Isolate field assignments while preserving the original error and native objects.
+    await hook({ ...context })
   }
 }
 
@@ -342,284 +255,38 @@ function getInitialOnErrorHooks(
   return hooks
 }
 
-class RetrySignal {
-  readonly error: HttpClientError
-
-  constructor(error: HttpClientError) {
-    this.error = error
-  }
-}
-
-async function waitForRetry(params: {
-  attempt: number
-  context: ExecutionBeforeRequestContext
-}): Promise<void> {
-  const { attempt, context } = params
-  const externalSignal = context.normalizedOptions.signal
-
+async function waitForRetry(
+  context: ExecutionBeforeRequestContext,
+  timeout: AttemptTimeout,
+  attempt: number,
+): Promise<void> {
+  timeout.stopTimer()
+  const { retry, signal } = context.normalizedOptions
   try {
-    await sleep(
-      getRetryDelay(context.normalizedOptions.retry, attempt),
-      externalSignal,
-    )
-  } catch (delayError) {
-    throw normalizeExecutionError(
-      externalSignal === undefined
-        ? {
-            error: delayError,
-          }
-        : {
-            aborted: isRequestAbort(externalSignal, delayError),
-            abortReason: externalSignal.reason,
-            error: delayError,
-          },
-    )
-  }
-}
-
-async function waitForRetryWithHandling(params: {
-  attempt: number
-  context: ExecutionBeforeRequestContext
-  input: string | URL
-  request: Request
-  response?: Response
-}): Promise<void> {
-  const { attempt, context, input, request, response } = params
-
-  try {
-    await waitForRetry({ attempt, context })
+    await sleep(getRetryDelay(retry, attempt), signal)
   } catch (error) {
-    const errorContext: ErrorContext = {
-      input,
+    throw normalizeExecutionError({
       error,
-      options: context.hookContext.options,
-      request,
-    }
-
-    if (response !== undefined) {
-      errorContext.response = response
-    }
-
-    await runOnErrorHooks(errorContext, context.normalizedOptions.hooks.onError)
-    throw error
-  }
-}
-
-function isSignalAbortReason(signal: AbortSignal, error: unknown): boolean {
-  return signal.aborted && Object.is(error, signal.reason)
-}
-
-function isRequestAbort(signal: AbortSignal, error: unknown): boolean {
-  return (
-    isSignalAbortReason(signal, error) ||
-    (signal.aborted && isAbortLikeError(error))
-  )
-}
-
-function normalizeAttemptAbort(params: {
-  context: ExecutionBeforeRequestContext
-  error: unknown
-  request: Request
-  timeout: ReturnType<typeof createTimeoutController>
-}): HttpClientError | undefined {
-  const { context, error, request, timeout } = params
-  if (!request.signal.aborted) {
-    return undefined
-  }
-
-  if (
-    context.normalizedOptions.timeout !== undefined &&
-    timeout.didTimeout()
-  ) {
-    return new TimeoutError(context.normalizedOptions.timeout, error)
-  }
-
-  return new AbortRequestError(
-    'Request was aborted',
-    request.signal.reason !== undefined ? request.signal.reason : error,
-  )
-}
-
-function isAbortLikeError(error: unknown): boolean {
-  if (error instanceof DOMException && error.name === 'AbortError') {
-    return true
-  }
-
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    (error as { name?: unknown }).name === 'AbortError'
-  )
-}
-
-async function fetchWithHandling(params: {
-  attempt: number
-  context: ExecutionBeforeRequestContext
-  fetchImpl: FetchLike
-  input: string | URL
-  request: Request
-  timeout: ReturnType<typeof createTimeoutController>
-}): Promise<Response> {
-  const {
-    attempt,
-    context,
-    fetchImpl,
-    input,
-    request,
-    timeout,
-  } = params
-
-  try {
-    return await fetchImpl(request)
-  } catch (error) {
-    // Native fetch may replace primitive abort reasons with a TypeError
-    // (notably on Node 18). The composed signal establishes cancellation.
-    const normalized = normalizeExecutionError(
-      context.normalizedOptions.timeout !== undefined && timeout.didTimeout()
-        ? {
-            aborted: request.signal.aborted,
-            abortReason: request.signal.reason,
-            error,
-            timeout: context.normalizedOptions.timeout,
-          }
-        : {
-            aborted: request.signal.aborted,
-            abortReason: request.signal.reason,
-            error,
-          },
-    )
-
-    if (
-      shouldRetryError(
-        normalized,
-        context.normalizedOptions.method,
-        context.normalizedOptions.retry,
-        attempt,
-      )
-    ) {
-      timeout.stopTimer()
-      await waitForRetryWithHandling({
-        attempt,
-        context,
-        input,
-        request,
-      })
-      throw new RetrySignal(normalized)
-    }
-
-    const errorContext: ErrorContext = {
-      input,
-      error: normalized,
-      options: context.hookContext.options,
-      request,
-    }
-
-    const errorResponse =
-      normalized instanceof HttpError ? normalized.response : undefined
-    if (errorResponse !== undefined) {
-      errorContext.response = errorResponse
-    }
-
-    await runOnErrorHooks(errorContext, context.normalizedOptions.hooks.onError)
-
-    throw normalized
-  }
-}
-
-async function parseWithHandling<T>(params: {
-  attempt: number
-  context: ExecutionBeforeRequestContext
-  input: string | URL
-  request: Request
-  response: Response
-  timeout: ReturnType<typeof createTimeoutController>
-}): Promise<T | Response | string | Blob | ArrayBuffer | undefined> {
-  const { attempt, context, input, request, response, timeout } = params
-
-  if (
-    !response.ok &&
-    shouldRetryStatus(
-      response,
-      context.normalizedOptions.method,
-      context.normalizedOptions.retry,
-      attempt,
-    )
-  ) {
-    abandonResponse(timeout, response)
-    await waitForRetryWithHandling({
-      attempt,
-      context,
-      input,
-      request,
-      response,
+      aborted: signal !== undefined && isRequestAbort(signal, error),
+      abortReason: signal?.reason,
     })
-
-    throw new RetrySignal(new HttpError({
-      status: response.status,
-      statusText: response.statusText,
-      response,
-      request,
-    }))
   }
+}
 
-  try {
-    return (await waitForResultOrAbort(
-      parseResponse<T>({
-        request,
-        response,
-        responseType: context.normalizedOptions.responseType,
-        parseJson: context.normalizedOptions.parseJson,
-      }),
-      request.signal,
-    )) as T | Response | string | Blob | ArrayBuffer | undefined
-  } catch (error) {
-    const normalized = normalizeExecutionError(
-      context.normalizedOptions.timeout !== undefined && timeout.didTimeout()
-        ? {
-            aborted: isRequestAbort(request.signal, error),
-            abortReason: request.signal.reason,
-            error,
-            timeout: context.normalizedOptions.timeout,
-          }
-        : {
-            aborted: isRequestAbort(request.signal, error),
-            abortReason: request.signal.reason,
-            error,
-          },
-    )
-
-    if (
-      shouldRetryError(
-        normalized,
-        context.normalizedOptions.method,
-        context.normalizedOptions.retry,
-        attempt,
-      )
-    ) {
-      timeout.stopTimer()
-      await waitForRetryWithHandling({
-        attempt,
-        context,
-        input,
-        request,
-        response,
-      })
-      throw new RetrySignal(normalized)
-    }
-
-    const errorContext: ErrorContext = {
-      input,
-      error: normalized,
-      options: context.hookContext.options,
-      request,
-      response: normalized instanceof HttpError ? normalized.response : response,
-    }
-
-    await runOnErrorHooks(errorContext, context.normalizedOptions.hooks.onError)
-
-    throw normalized
-  }
+function normalizeAttemptError(
+  error: unknown,
+  request: Request,
+  timeout: AttemptTimeout,
+  timeoutMs: number | undefined,
+  // Native fetch may replace primitive abort reasons with a TypeError on Node 18.
+  aborted = request.signal.aborted,
+) {
+  return normalizeExecutionError({
+    error,
+    aborted,
+    abortReason: request.signal.reason,
+    ...(timeoutMs !== undefined && timeout.didTimeout() ? { timeout: timeoutMs } : {}),
+  })
 }
 
 function waitForResultOrAbort<T>(
@@ -671,7 +338,7 @@ function waitForResultOrAbort<T>(
 }
 
 function abandonResponse(
-  timeout: ReturnType<typeof createTimeoutController>,
+  timeout: AttemptTimeout,
   response: Response,
 ): void {
   if (!response.bodyUsed) cancelResponseBody(response)

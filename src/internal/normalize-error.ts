@@ -31,6 +31,10 @@ export function normalizeExecutionError(params: {
   return new NetworkError('Network request failed', error)
 }
 
+export function isRequestAbort(signal: AbortSignal, error: unknown): boolean {
+  return signal.aborted && (Object.is(error, signal.reason) || isAbortError(error))
+}
+
 function isAbortError(error: unknown): boolean {
   if (error instanceof DOMException && error.name === 'AbortError') {
     return true

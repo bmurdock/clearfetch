@@ -43,15 +43,15 @@ function parsePublishedIntegrity(body, packageName, packageVersion) {
   return integrity
 }
 
-function parseTarballURL(value) {
+function parseRegistryURL(value, resource) {
   let url
   try {
     url = new URL(value)
   } catch (cause) {
-    throw new TerminalRegistryError('Invalid npm tarball URL', { cause })
+    throw new TerminalRegistryError(`Invalid npm ${resource} URL`, { cause })
   }
   if (url.protocol !== 'https:' || url.host !== 'registry.npmjs.org' || url.username || url.password) {
-    throw new TerminalRegistryError('Unexpected npm tarball URL')
+    throw new TerminalRegistryError(`Unexpected npm ${resource} URL`)
   }
   return url
 }
@@ -119,7 +119,7 @@ async function pollRegistry(options, phase, tarballURL) {
         } else if (typeof metadata.dist.tarball !== 'string') {
           lastTransientFailure = 'published tarball URL is not visible yet'
         } else {
-          return { attestationURL, tarballURL: parseTarballURL(metadata.dist.tarball) }
+          return { attestationURL, tarballURL: parseRegistryURL(metadata.dist.tarball, 'tarball') }
         }
       }
     } catch (error) {
@@ -151,9 +151,11 @@ export async function waitForAttestationDocument({
   createTimeoutSignal = (timeoutMs) => AbortSignal.timeout(timeoutMs),
   logError = console.error,
 }) {
+  const url = parseRegistryURL(attestationURL, 'attestation')
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
-      const response = await fetchImpl(attestationURL, {
+      const response = await fetchImpl(url, {
+        redirect: 'error',
         signal: createTimeoutSignal(REQUEST_TIMEOUT_MS),
       })
       if (response.ok) {

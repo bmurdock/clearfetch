@@ -12,6 +12,7 @@ import type {
 import { mergeHooks } from './hooks.js'
 import { createHookRequestOptions } from './hook-options.js'
 import {
+  copyEncodedForm,
   isReadableStream,
   snapshotRequestBody,
 } from './platform-values.js'
@@ -86,41 +87,52 @@ export function snapshotBeforeRequestContext(
   context: ExecutionBeforeRequestContext,
 ): BeforeRequestContextSnapshot {
   const { hookContext } = context
-  const options = cloneNormalizedRequestOptions(context.normalizedOptions)
-
-  if (options.body !== undefined && options.hooks.beforeRequest.length > 0) {
-    options.body = snapshotRequestBody(options.body)
-  }
-
-  const snapshot: BeforeRequestContextSnapshot = {
+  return {
     baseOrigin: context.baseOrigin,
     input: cloneRequestInput(hookContext.input),
     url: new URL(hookContext.url),
-    options,
+    options: cloneNormalizedRequestOptions(context.normalizedOptions),
   }
-
-  return snapshot
 }
 
 export function createBeforeRequestContextFromSnapshot(
   snapshot: BeforeRequestContextSnapshot,
   attempt: number,
 ): ExecutionBeforeRequestContext {
-  const normalized = cloneNormalizedRequestOptions(snapshot.options)
-  if (
-    normalized.body !== undefined &&
-    normalized.hooks.beforeRequest.length > 0
-  ) {
-    normalized.body = snapshotRequestBody(normalized.body)
-  }
-
   return createExecutionBeforeRequestContext({
     attempt,
     baseOrigin: snapshot.baseOrigin,
     input: cloneRequestInput(snapshot.input),
-    normalized,
+    normalized: cloneNormalizedRequestOptions(snapshot.options),
     url: new URL(snapshot.url),
   })
+}
+
+// Share the per-attempt URL and headers, but copy a mutable payload only if
+// this hook inspects it. The prepared body can then be reused across retries.
+export function createBeforeRequestHookView(
+  context: BeforeRequestContext,
+  encodedForm?: string,
+): BeforeRequestContext {
+  const { body } = context
+  if (body === null || typeof body !== 'object' || isReadableStream(body)) {
+    return context
+  }
+
+  let inspectionBody: BodyInit | null | undefined
+  return {
+    input: context.input,
+    get url() { return context.url },
+    set url(value) { context.url = value },
+    get headers() { return context.headers },
+    set headers(value) { context.headers = value },
+    get options() { return context.options },
+    get body() {
+      return inspectionBody ??= encodedForm === undefined
+        ? snapshotRequestBody(body)
+        : copyEncodedForm(encodedForm)
+    },
+  }
 }
 
 function createExecutionBeforeRequestContext(params: {
@@ -385,7 +397,9 @@ function resolveRequestURLWithQueryString(
   base: URL | undefined,
   queryString: string,
 ): URL {
-  const url = input instanceof URL ? new URL(input) : resolveInputURL(input, base)
+  const url = typeof input === 'string'
+    ? resolveInputURL(input, base)
+    : toAbsoluteURL(input, 'Request input must be a string or URL')
 
   applyQueryString(url, queryString)
   return url
@@ -501,7 +515,7 @@ export function normalizeParseJson(
 function resolveInputURL(input: string, base?: URL): URL {
   // Scheme-bearing inputs must be tried independently of the base. Ordinary
   // relative paths can go straight to the platform resolver without throwing.
-  if (base === undefined || typeof input !== 'string' || input.includes(':')) {
+  if (base === undefined || input.includes(':')) {
     try {
       return new URL(input)
     } catch {
@@ -520,7 +534,10 @@ function resolveInputURL(input: string, base?: URL): URL {
 
 export function toAbsoluteURL(value: string | URL, message: string): URL {
   try {
-    return value instanceof URL ? new URL(value) : new URL(value)
+    // Validate the native brand across realms before URL can coerce an
+    // arbitrary JavaScript value. Keep normal URL subclass serialization.
+    if (typeof value !== 'string') URL.prototype.toString.call(value)
+    return new URL(value)
   } catch (cause) {
     throw new ConfigError(message, cause)
   }

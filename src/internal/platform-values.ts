@@ -37,6 +37,20 @@ export function serializeSearchParams(value: unknown): string | undefined {
   }
 }
 
+// Parsing a form can change its spelling (e.g. %20 becomes +). Retain the
+// actual encoding until the owner of this copy edits its fields.
+export function copyEncodedForm(encoded: string): URLSearchParams {
+  const copy = new URLSearchParams(encoded)
+  const canonical = copy.toString()
+  if (canonical !== encoded) {
+    copy.toString = () => {
+      const current = URLSearchParams.prototype.toString.call(copy)
+      return current === canonical ? encoded : current
+    }
+  }
+  return copy
+}
+
 export function isReadableStream(value: unknown): value is ReadableStream {
   if (
     typeof ReadableStream === 'undefined' ||
@@ -63,16 +77,17 @@ export function isReadableStream(value: unknown): value is ReadableStream {
   }
 }
 
-function snapshotArrayBuffer(body: BodyInit): ArrayBuffer | undefined {
-  if (Object.prototype.toString.call(body) !== '[object ArrayBuffer]') {
-    return undefined
-  }
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!
 
+function snapshotArrayBuffer(body: BodyInit): ArrayBuffer | undefined {
   try {
-    return ArrayBuffer.prototype.slice.call(body as ArrayBuffer, 0)
+    arrayBufferByteLength.call(body)
   } catch {
     return undefined
   }
+  // Copy through a native view so ArrayBuffer subclass species cannot
+  // choose the destination or cause a fallback to the original buffer.
+  return new Uint8Array(body as ArrayBuffer).slice().buffer
 }
 
 function snapshotFormData(body: BodyInit): FormData | undefined {
@@ -86,33 +101,41 @@ function snapshotFormData(body: BodyInit): FormData | undefined {
   }
 
   const snapshot = new FormData()
+  let NativeFile = typeof File === 'undefined' ? undefined : File
   for (const [name, value] of entries) {
     if (typeof value === 'string') {
       snapshot.append(name, value)
       continue
     }
 
-    const blobSnapshot = snapshotBlob(value)
-    if (blobSnapshot === undefined) {
+    try {
+      // Reject incompatible foreign values before File can stringify them.
+      const bytes = Blob.prototype.slice.call(value, 0, value.size, value.type)
+      NativeFile ??= formDataFileConstructor()
+      const file = new NativeFile([bytes], value.name, {
+        type: bytes.type,
+        lastModified: value.lastModified,
+      })
+      // Passing a filename here would create another File with a new timestamp.
+      snapshot.append(name, file)
+    } catch (cause) {
       throw new ConfigError(
         'Retry is not supported for FormData files that cannot be cloned safely',
+        cause,
       )
     }
-    snapshot.append(name, blobSnapshot, value.name)
   }
   return snapshot
 }
 
-function snapshotBlob(value: Blob): Blob | undefined {
-  if (typeof Blob === 'undefined') {
-    return undefined
-  }
-
-  try {
-    return Blob.prototype.slice.call(value, 0, value.size, value.type)
-  } catch {
-    return undefined
-  }
+// Node 18 provides native File entries through FormData without a global
+// File constructor. Derive it from our own entry, never a caller's object.
+function formDataFileConstructor(): typeof File {
+  const form = new FormData()
+  form.append('file', new Blob())
+  const file = form.get('file')
+  if (!(file instanceof Blob)) throw new TypeError('Native File is unavailable')
+  return file.constructor as typeof File
 }
 
 function getFormDataEntries(

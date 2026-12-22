@@ -84,10 +84,11 @@ test('registry lookup retries connection and body read failures and requires the
 const tarballURL = 'https://registry.npmjs.org/@gavoryn/clearfetch/-/clearfetch-1.0.8.tgz'
 const tarball = 'verified package bytes'
 const expectedIntegrity = 'sha512-' + createHash('sha512').update(tarball).digest('base64')
+const attestationURL = 'https://registry.npmjs.org/-/npm/v1/attestations/@gavoryn%2fclearfetch@1.0.8'
 const dist = {
   integrity: expectedIntegrity,
   tarball: tarballURL,
-  attestations: { url: 'https://registry.npmjs.org/attestation' },
+  attestations: { url: attestationURL },
 }
 
 for (const [metadataDelay, tarballDelay] of [[260_000, 0], [0, 120_000], [260_000, 120_000]] as const) {
@@ -145,6 +146,41 @@ test('release never downloads a tarball from a different registry', async () => 
     /Unexpected npm tarball URL/,
   )
   assert.equal(harness.fetchCalls(), 1)
+})
+
+test('release rejects invalid attestation locations before sending a request', async () => {
+  const harness = createRegistryHarness([{ status: 200, body: { attestations: [] } }])
+  for (const url of [
+    'not a URL',
+    'http://registry.npmjs.org/a',
+    'https://other.example/a',
+    'https://registry.npmjs.org:8443/a',
+    'https://user:pass@registry.npmjs.org/a',
+  ]) {
+    await assert.rejects(waitForAttestationDocument({
+      attestationURL: url,
+      fetchImpl: harness.fetch,
+      retryDelaysMs: [],
+    }), /(?:Invalid|Unexpected) npm attestation URL/)
+  }
+  assert.equal(harness.fetchCalls(), 0)
+})
+
+test('attestation readiness cannot follow a redirect to another destination', async () => {
+  let calls = 0
+  await assert.rejects(waitForAttestationDocument({
+    attestationURL,
+    retryDelaysMs: [],
+    logError: () => {},
+    fetchImpl: async (url, init) => {
+      calls++
+      if (String(url) === attestationURL && init?.redirect === 'error') {
+        throw new TypeError('redirect rejected')
+      }
+      return Response.json({ attestations: [] })
+    },
+  }), /attestation did not become available/)
+  assert.equal(calls, 1)
 })
 
 test('release rejects wrong tarball bytes without retrying', async () => {
@@ -220,7 +256,7 @@ test('release polling fetches forward deadline signals and observe expiration', 
           })
         : waitForAttestationDocument({
             ...options,
-            attestationURL: 'https://registry.example/attestation',
+            attestationURL,
           }),
       phase === 'metadata'
         ? /npm metadata did not become ready: deadline expired/
@@ -238,7 +274,7 @@ test('release attestation verification retries transient propagation gaps', asyn
   ])
 
   const result = await waitForAttestationDocument({
-    attestationURL: 'https://registry.example/attestation',
+    attestationURL,
     fetchImpl: harness.fetch,
     retryDelaysMs: [0],
     sleepImpl: async () => {},
@@ -255,7 +291,7 @@ test('release attestation verification retries successful responses with failed 
   const document = { attestations: [] }
 
   const result = await waitForAttestationDocument({
-    attestationURL: 'https://registry.example/attestation',
+    attestationURL,
     fetchImpl: async () => {
       fetchCalls += 1
       if (fetchCalls === 1) {
@@ -283,7 +319,7 @@ test('release attestation body failures stop when the retry budget is exhausted'
 
   await assert.rejects(
     () => waitForAttestationDocument({
-      attestationURL: 'https://registry.example/attestation',
+      attestationURL,
       fetchImpl: async () => {
         fetchCalls += 1
         return new Response(new ReadableStream({
