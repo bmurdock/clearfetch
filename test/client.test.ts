@@ -48,6 +48,26 @@ test('extended clients scope inherited credential headers to their parent origin
   ])
 })
 
+test('invalid targets cannot turn into requests through URL coercion or retry setup', async () => {
+  let calls = 0
+  const client = createClient({ baseURL: 'https://api.example.com/v1/' })
+  const lookalike = { toString: () => 'https://example.test/unintended' }
+  await withMockedFetch(async () => {
+    calls++
+    return new Response(null, { status: 204 })
+  }, async () => {
+    for (const input of [null, undefined, 42, {}, [], lookalike]) {
+      const target = input as never
+      await assert.rejects(client.delete(target), ConfigError)
+      await assert.rejects(client.request(target, { retry: {} }), ConfigError)
+      await assert.rejects(request(target), ConfigError)
+    }
+  })
+  assert.equal(calls, 0)
+  assert.throws(() => createClient({ baseURL: lookalike as never }), ConfigError)
+  assert.throws(() => client.extend({ baseURL: lookalike as never }), ConfigError)
+})
+
 test('public request surfaces reject invalid option containers', async () => {
   const client = createClient()
 

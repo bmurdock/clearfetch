@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { File as NodeFile } from 'node:buffer'
 import test from 'node:test'
 
 import {
@@ -6,7 +7,7 @@ import {
   NetworkError,
   TimeoutError,
 } from '../src/errors.js'
-import { createClient } from '../src/index.js'
+import { createClient, type BeforeRequestHook } from '../src/index.js'
 import { request } from '../src/request.js'
 import {
   withMockedFetch,
@@ -32,6 +33,135 @@ test('a beforeRequest hook cannot supply a missing body on a retryable POST', as
     })
   })
   assert.deepEqual(bodies, [null, null])
+})
+
+test('a hook can change the destination and headers without changing caller or upload bytes', async () => {
+  const source = new Uint8Array([0, 1, 2, 3])
+  const observed: number[][] = []
+  const client = createClient({
+    hooks: {
+      beforeRequest: [context => {
+        context.url = new URL('https://example.test/final')
+        context.headers.set('x-check', 'inspected')
+        const bytes = context.body instanceof ArrayBuffer ? new Uint8Array(context.body) : context.body
+        assert.ok(bytes instanceof Uint8Array)
+        bytes.fill(9)
+      }],
+    },
+  })
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    assert.equal(input.url, 'https://example.test/final')
+    assert.equal(input.headers.get('x-check'), 'inspected')
+    observed.push([...new Uint8Array(await input.arrayBuffer())])
+    return new Response(null, { status: 204 })
+  }, async () => {
+    for (const body of [source.subarray(1, 3), source.buffer]) {
+      await client.post('https://example.test/upload', {
+        body,
+        hooks: {
+          beforeRequest: [context => {
+            const bytes = context.body instanceof ArrayBuffer ? new Uint8Array(context.body) : context.body
+            assert.ok(bytes instanceof Uint8Array)
+            assert.equal(bytes.includes(9), false)
+          }],
+        },
+      })
+    }
+  })
+  assert.deepEqual([...source], [0, 1, 2, 3])
+  assert.deepEqual(observed, [[1, 2], [0, 1, 2, 3]])
+})
+
+test('a failed buffer slice cannot expose caller bytes to a hook that stops the upload', async () => {
+  const source = new Uint8Array([1, 2])
+  Object.defineProperty(source.buffer, 'constructor', { value: { [Symbol.species]: false } })
+  const stopped = new Error('stop before native Request construction')
+  await assert.rejects(request('https://example.test/upload', {
+    method: 'POST',
+    body: source.buffer,
+    hooks: { beforeRequest: [({ body }) => {
+      assert.ok(body instanceof ArrayBuffer)
+      new Uint8Array(body).fill(9)
+      throw stopped
+    }] },
+  }), error => error === stopped)
+  assert.deepEqual([...source], [1, 2])
+})
+
+test('inspecting form fields preserves the submitted form and the original fields', async () => {
+  const form = new FormData()
+  form.append('item', 'one')
+  form.append('item', 'two')
+  let submitted: FormData | undefined
+  await withMockedFetch(async input => {
+    submitted = await (input as Request).formData()
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await request('https://example.test/upload', {
+      method: 'POST',
+      body: form,
+      hooks: {
+        beforeRequest: [({ body }) => {
+          assert.ok(body instanceof FormData)
+          body.set('item', 'changed')
+        }],
+      },
+    })
+  })
+  assert.deepEqual(submitted?.getAll('item'), ['one', 'two'])
+  assert.deepEqual(form.getAll('item'), ['one', 'two'])
+})
+
+test('each beforeRequest hook sees the original file timestamp on every attempt', async () => {
+  const form = new FormData()
+  // Node 18 exposes File through node:buffer rather than globalThis.
+  const source = new NodeFile(['v'], 'a.txt', { lastModified: 1234 })
+  assert.ok(source instanceof Blob)
+  form.append('file', source)
+  const timestamps: number[] = []
+  const inspect: BeforeRequestHook = ({ body }) => {
+    assert.ok(body instanceof FormData)
+    const file = body.get('file')
+    assert.ok(file !== null && typeof file !== 'string')
+    timestamps.push(file.lastModified)
+    body.delete('file')
+  }
+  const client = createClient({ hooks: { beforeRequest: [inspect] } })
+  const options = { body: form, hooks: { beforeRequest: [inspect] } }
+  let calls = 0
+  await withMockedFetch(async () => {
+    calls++
+    return new Response(null, { status: calls === 2 ? 503 : 204 })
+  }, async () => {
+    await client.post('https://example.test/upload', options)
+    assert.deepEqual(timestamps, [1234, 1234])
+    await client.post('https://example.test/upload', {
+      ...options,
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+    })
+  })
+  assert.equal(calls, 3)
+  assert.deepEqual(timestamps, [1234, 1234, 1234, 1234, 1234, 1234])
+})
+
+test('a single-attempt upload keeps its native stream available to fetch', async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('streamed'))
+      controller.close()
+    },
+  })
+  await withMockedFetch(async input => {
+    assert.equal(await (input as Request).text(), 'streamed')
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await request('https://example.test/upload', {
+      method: 'POST',
+      body: stream,
+      hooks: { beforeRequest: [({ body }) => { assert.equal(body, stream) }] },
+    })
+  })
 })
 
 test('beforeRequest hooks run in client-then-request order', async () => {

@@ -455,6 +455,11 @@ child's base origin governs the final request check.
 
 ### URL resolution
 
+Request inputs and base URLs must be strings or native URL objects, including
+those from another browser realm. Validate the object brand before URL
+construction so JavaScript values such as `null` cannot become relative paths.
+Invalid inputs fail with `ConfigError` before fetch, regardless of retry policy.
+
 The final request URL is determined by combining:
 
 - the request input
@@ -513,6 +518,12 @@ This introduces ambiguity and almost always leads to disagreement about “corre
 The `body` option allows callers to pass a valid fetch-compatible body directly.
 
 The package should not reinterpret or transform raw bodies except where strictly necessary to construct the request.
+
+Only the prepared body is used to construct requests. A hook that reads a
+mutable replayable body gets a private inspection copy on first access.
+This protects both the upload and later hooks without copying large bodies
+for header-only hooks. Copy only the visible bytes of a binary view. Native
+streams remain single-use and must be left unread and unlocked by hooks.
 
 ### JSON body convenience
 
@@ -769,6 +780,7 @@ Permitted uses:
 
 - set or modify headers
 - inspect resolved URL and request configuration
+- inspect prepared, replayable payloads
 - apply last-mile request policy
 - replace the request URL with a final absolute URL
 
@@ -805,6 +817,10 @@ Permitted uses:
 - centralized error observation
 
 The package itself must not emit telemetry.
+
+Each observer gets a shallow copy of the error context. Assigning or removing
+a field is local to that observer. The underlying error, request and response
+are shared so callers can correlate their identities without cloning streams.
 
 `onError` hooks are awaited sequentially without an abort race. A pending
 observer delays request rejection, including after cancellation. If an observer
@@ -905,7 +921,9 @@ implementation, normalization must reject the retryable request rather than
 silently replaying a different payload.
 
 Form data replay guarantees equivalent field values and file contents, names,
-and media types. It does not guarantee byte-identical multipart encoding because
+and media types. Both retry snapshots and hook inspection copies preserve
+`File.lastModified`, including zero. This guarantee applies to the local file
+objects. It does not guarantee byte-identical multipart encoding because
 the platform may generate a new boundary for each `Request`. Consumers that sign
 exact request bytes must pre-serialize the body or disable retries for it.
 
@@ -1125,7 +1143,12 @@ A new maintainer should be able to understand the request flow quickly.
 
 ### Source layout
 
-The source tree should reflect the request lifecycle and core concepts clearly. File organization should favor readability over theoretical purity.
+`src/client.ts` constructs clients and binds method helpers to snapshotted
+defaults. It and `src/request.ts` enter the same attempt loop in
+`src/internal/execute-request.ts`. The retry policy owns eligibility.
+The loop handles retries directly, observes terminal failures once and
+cleans up each attempt in a `finally` block. Fetch and parsing failures are
+classified at their boundaries so hook failures cannot trigger transport retries.
 
 ---
 

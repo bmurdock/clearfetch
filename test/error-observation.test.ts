@@ -65,6 +65,31 @@ test('onError receives normalized failures after classification', async () => {
   )
 })
 
+test('a client observer cannot replace the failure seen by a request observer', async () => {
+  const client = createClient({
+    hooks: { onError: [context => {
+      context.error = new Error('local observer value')
+      delete context.response
+      delete context.request
+    }] },
+  })
+  const observed: unknown[] = []
+  await withMockedFetch(async () => new Response('missing', { status: 404 }), async () => {
+    await assert.rejects(client.get('https://example.test/item', {
+      hooks: { onError: [({ error, request, response }) => {
+        observed.push(error, request, response)
+      }] },
+    }), error => {
+      assert.ok(error instanceof HttpError)
+      assert.equal(observed.length, 3)
+      assert.equal(observed[0], error)
+      assert.equal(observed[1], error.request)
+      assert.equal(observed[2], error.response)
+      return true
+    })
+  })
+})
+
 test('exhausted HTTP retries report the final error through onError once', async () => {
   let attempts = 0
   let thrownError: unknown

@@ -1,7 +1,6 @@
-import {
-  createClient as createClientInternal,
-} from './internal/execute-request.js'
-import type { ClientDefaults, HttpClient, ResponseType } from './types.js'
+import { mergeClientDefaults, snapshotClientDefaults } from './internal/client-defaults.js'
+import { executeRequest } from './internal/execute-request.js'
+import type { ClientDefaults, HttpClient, RequestMethod, RequestOptions, ResponseType } from './types.js'
 
 /**
  * Creates a reusable HTTP client with shared defaults such as `baseURL`,
@@ -26,5 +25,31 @@ export function createClient(
 export function createClient(
   defaults: ClientDefaults = {},
 ): HttpClient<ResponseType> {
-  return createClientInternal(defaults)
+  return createClientFromSnapshot(snapshotClientDefaults(defaults))
+}
+
+function createClientFromSnapshot(frozenDefaults: ClientDefaults): HttpClient<ResponseType> {
+  return {
+    request: <T = unknown>(input: string | URL, options?: RequestOptions) =>
+      executeRequest<T>(input, frozenDefaults, options),
+    get: createMethodCaller(frozenDefaults, 'GET'),
+    post: createMethodCaller(frozenDefaults, 'POST'),
+    put: createMethodCaller(frozenDefaults, 'PUT'),
+    patch: createMethodCaller(frozenDefaults, 'PATCH'),
+    delete: createMethodCaller(frozenDefaults, 'DELETE'),
+    head: createMethodCaller(frozenDefaults, 'HEAD'),
+    options: createMethodCaller(frozenDefaults, 'OPTIONS'),
+    extend: (childDefaults: ClientDefaults) =>
+      createClientFromSnapshot(mergeClientDefaults(frozenDefaults, childDefaults)),
+  } as HttpClient<ResponseType>
+}
+
+function createMethodCaller(
+  defaults: ClientDefaults,
+  method: RequestMethod,
+): HttpClient<ResponseType>['get'] {
+  return <T = unknown>(
+    input: string | URL,
+    options: RequestOptions = {},
+  ) => executeRequest<T>(input, defaults, options, fetch, method)
 }

@@ -9,6 +9,7 @@ import { executeRequest } from '../dist/internal/execute-request.js'
 import {
   createBeforeRequestContext,
   createBeforeRequestContextFromSnapshot,
+  createBeforeRequestHookView,
   snapshotBeforeRequestContext,
 } from '../dist/internal/normalize-request.js'
 
@@ -290,7 +291,7 @@ function createRetryBodyRebuildScenario(name, body, retry) {
     maxBatchSize: getRetryBodyMaxBatchSize(body),
     run: () => {
       const rebuilt = createBeforeRequestContextFromSnapshot(snapshot, 2)
-      return getBodySize(rebuilt.hookContext.body)
+      return getBodySize(createBeforeRequestHookView(rebuilt.hookContext).body)
     },
   })
 }

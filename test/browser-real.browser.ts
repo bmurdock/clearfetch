@@ -91,7 +91,7 @@ test('real browser handles native values created in another realm', {
       }
 
       const query = new foreign.URLSearchParams('tag=admin&page=1&tag=editor')
-      const queryResult = await client.get('/query', { query })
+      const queryResult = await client.get(new foreign.URL('/query', origin), { query })
 
       const crossRealmURLClient = createClient({
         hooks: {
@@ -143,17 +143,27 @@ test('real browser handles native values created in another realm', {
       const arrayBufferResult = await client.post('/array-buffer', {
         body: bytes,
         retry,
+        hooks: { beforeRequest: [({ body }: BeforeRequestContext) => {
+          new Uint8Array(body as ArrayBuffer).fill(9)
+        }] },
       })
 
       const form = new foreign.FormData()
       form.append('field', 'value')
       form.append(
         'file',
-        new foreign.File(['file-contents'], 'avatar.txt', { type: 'text/plain' }),
+        new foreign.File(['file-contents'], 'avatar.txt', { type: 'text/plain', lastModified: 0 }),
       )
       const formDataResult = await client.post('/form-data', {
         body: form,
         retry,
+        hooks: { beforeRequest: [({ body }: BeforeRequestContext) => {
+          const file = (body as FormData).get('file')
+          if (file === null || typeof file === 'string' || file.lastModified !== 0) {
+            throw new Error('FormData inspection lost the foreign file timestamp')
+          }
+          (body as FormData).delete('file')
+        }] },
       })
 
       const stream = new foreign.ReadableStream<Uint8Array>({

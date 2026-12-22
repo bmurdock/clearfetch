@@ -4,7 +4,10 @@ The benchmark harness measures selected internal costs that are intentional but
 workload-sensitive: large query normalization, retry-context rebuilding,
 response-hook isolation, and retryable-body snapshots. Retryable-body scenarios
 include a string control alongside copied `ArrayBuffer` and reconstructed
-`FormData` inputs.
+`FormData` inputs. The initial scenarios measure preparation of the replayable
+body. The rebuild scenarios include a hook reading its inspection copy.
+Header-only hooks skip that copy. Earlier reports measured an eager copy when
+a hook was configured, so account for this change when comparing baselines.
 
 Run the full local benchmark (the command builds the current source first):
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { HttpError } from '../src/errors.js'
+import { HttpError, NetworkError } from '../src/errors.js'
 import { request } from '../src/request.js'
 import { withMockedFetch } from './helpers/mock-fetch.js'
 import { trackResponseBodyCancellation } from './helpers/response-body.js'
@@ -352,7 +352,7 @@ test('retry decisions use an initial snapshot of caller-owned policy arrays', as
   }
 })
 
-test('retry attempts isolate mutable raw bodies from prior hook mutations', async () => {
+test('every retry sends the prepared body even when a hook edits its inspection copy', async () => {
   const originalFetch = globalThis.fetch
   const seenBodies: string[] = []
   let attempts = 0
@@ -380,6 +380,7 @@ test('retry attempts isolate mutable raw bodies from prior hook mutations', asyn
         beforeRequest: [
           (context) => {
             assert.ok(context.body instanceof URLSearchParams)
+            assert.equal(context.body.toString(), 'value=base')
             context.body.append('hook', String(context.options.attempt))
           },
         ],
@@ -395,11 +396,7 @@ test('retry attempts isolate mutable raw bodies from prior hook mutations', asyn
     })
 
     assert.deepEqual(result, { ok: true })
-    assert.deepEqual(seenBodies, [
-      'value=base&hook=1',
-      'value=base&hook=2',
-      'value=base&hook=3',
-    ])
+    assert.deepEqual(seenBodies, ['value=base', 'value=base', 'value=base'])
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -574,6 +571,54 @@ test('retry runs for network failures when method is eligible', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('a failed body read can recover before a retryable status and eventual success', async () => {
+  const statuses = [200, 503, 200]
+  const attempts: number[] = []
+  const observed: unknown[] = []
+  await withMockedFetch(async () => {
+    if (statuses.length === 0) throw new Error('unexpected request')
+    const status = statuses.shift()!
+    if (statuses.length === 2) {
+      return new Response(new ReadableStream({
+        start(controller) { controller.error(new TypeError('connection reset')) },
+      }), { status })
+    }
+    return new Response('recovered', { status })
+  }, async () => {
+    const result = await request('https://example.test/items', {
+      responseType: 'text',
+      retry: { attempts: 3, backoffMs: 0 },
+      hooks: {
+        beforeRequest: [({ options }) => { attempts.push(options.attempt) }],
+        onError: [({ error }) => { observed.push(error) }],
+      },
+    })
+    assert.equal(result, 'recovered')
+  })
+  assert.deepEqual(attempts, [1, 2, 3])
+  assert.deepEqual(observed, [])
+})
+
+test('a NetworkError thrown by a response hook is terminal even with retries enabled', async () => {
+  const failure = new NetworkError('consumer hook failed')
+  let calls = 0
+  const observed: unknown[] = []
+  await withMockedFetch(async () => {
+    calls++
+    return new Response('retryable status', { status: 503 })
+  }, async () => {
+    await assert.rejects(request('https://example.test/items', {
+      retry: { attempts: 2, backoffMs: 0 },
+      hooks: {
+        afterResponse: [() => { throw failure }],
+        onError: [({ error }) => { observed.push(error) }],
+      },
+    }), error => error === failure)
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(observed, [failure])
 })
 
 test('retry metadata keeps duplicate query order after caller mutation', async () => {

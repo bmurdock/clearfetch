@@ -1,5 +1,22 @@
 # Migration guide
 
+## Changes since 4.0.1
+
+Prepare the final payload before calling clearfetch. A `beforeRequest` hook
+that edits `context.body` in place could previously change the upload. Each
+hook now inspects its own copy of mutable replayable data. For example, append
+fields to your `FormData` before passing it to `client.post()`. Header changes
+and final URL replacements still work. Leave native upload streams unread,
+unlocked and uncancelled in hooks.
+
+Pass a string or native `URL` as the request target and as `baseURL`. Check
+missing JavaScript values before calling the client. String-coercible objects
+and invalid targets now fail with `ConfigError` before fetch.
+
+If error observers need to share state, use application-owned state. Assigning
+fields on one `onError` context no longer changes another observer's context.
+The original error, request and response are still shared.
+
 ## Migrate from 3.x to 4.0.0
 
 If you extend an authenticated client with a different base origin, supply

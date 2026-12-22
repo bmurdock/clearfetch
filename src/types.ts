@@ -157,7 +157,11 @@ export interface BeforeRequestContext {
   input: string | URL
   url: URL
   headers: Headers
-  /** Prepared payload, including serialized JSON. An omitted body is undefined and an explicit null body stays null. */
+  /**
+   * Prepared payload for inspection, including serialized JSON. Each hook
+   * reads its own copy of mutable replayable data. Do not read, lock, or
+   * cancel a native upload stream here. Omitted and null bodies stay distinct.
+   */
   readonly body?: BodyInit | null
   readonly options: HookRequestOptions
 }
@@ -180,7 +184,9 @@ export interface AfterResponseContext {
  * Context passed to `onError` hooks.
  *
  * Transport, HTTP, timeout, abort, and parse failures are normalized before
- * this hook runs. Preparation failures (including retry snapshots and rebuilds)
+ * this hook runs. Each observer receives its own shallow context. Treat the
+ * original error, request, and response as shared, observational values.
+ * Preparation failures (including retry snapshots and rebuilds)
  * and request-construction failures are exposed as thrown. A hook failure is
  * exposed as thrown unless cancellation wins while the hook is running.
  */
