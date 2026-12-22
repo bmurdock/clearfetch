@@ -66,11 +66,17 @@ changing the consumer package:
 
 - every locked package must resolve from the public npm registry with SHA-512 integrity
 - CI installs dependencies with lifecycle scripts disabled
+- package metadata checks reject additional export paths, npm install, preparation, packaging, publication, version and dependency-change hooks, and pre/post hooks for declared scripts
 - the minimum supported TypeScript compiler is an exact lockfile dependency, not a dynamically downloaded tool
 - dependency advisories, registry signatures, and attestations are checked in CI, on a weekly schedule, and before release
 - GitHub Actions are pinned to full commit SHAs and checkout credentials are not persisted
 - release verification hands one smoke-tested tarball to an OIDC-authenticated publish job with read-only repository access and verifies the registry provenance identifies the expected workflow, tag, and commit
 - npm publication authority and GitHub Release write authority are held by separate jobs
+
+The release verifier restricts metadata, tarball and attestation readiness
+requests to the public npm registry over HTTPS with redirects disabled.
+Only the successful signature audit's verified bundle supplies provenance
+evidence. The readiness probe checks availability.
 
 These controls limit opportunities to execute or replace unreviewed tooling.
 They do not prove that reviewed source is benign: integrity verifies bytes,
