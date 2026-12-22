@@ -1,6 +1,6 @@
 # Migration guide
 
-## Changes since 4.0.1
+## Migrate from 4.x to 5.0.0
 
 Prepare the final payload before calling clearfetch. A `beforeRequest` hook
 that edits `context.body` in place could previously change the upload. Each

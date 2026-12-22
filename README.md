@@ -6,8 +6,8 @@ A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript
 npm install @gavoryn/clearfetch
 ```
 
-For upgrade steps from 1.x, 2.x, or 3.x, see the
-[4.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v4.0.0/MIGRATION.md).
+For upgrade steps from 1.x through 4.x, see the
+[5.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v5.0.0/MIGRATION.md).
 
 ## Why clearfetch?
 
@@ -288,7 +288,7 @@ Hook scope is intentionally narrow:
 - `afterResponse` and `onError` are observational only apart from throwing
 - `context.options` is read-only hook metadata, including the query record and its arrays
 
-**Changed since 4.0.1.** Each hook that reads mutable, replayable body data
+**Changed in 5.0.0.** Each hook that reads mutable, replayable body data
 gets its own inspection copy. Editing form fields, search parameters or bytes
 in that copy leaves the upload, later hooks and retries unchanged. Binary
 views expose the selected bytes as a `Uint8Array`. Avoid reading large bodies
