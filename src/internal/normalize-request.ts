@@ -12,6 +12,7 @@ import type {
 import { mergeHooks } from './hooks.js'
 import { createHookRequestOptions } from './hook-options.js'
 import {
+  copyEncodedForm,
   isReadableStream,
   snapshotRequestBody,
 } from './platform-values.js'
@@ -109,7 +110,10 @@ export function createBeforeRequestContextFromSnapshot(
 
 // Share the per-attempt URL and headers, but copy a mutable payload only if
 // this hook inspects it. The prepared body can then be reused across retries.
-export function createBeforeRequestHookView(context: BeforeRequestContext): BeforeRequestContext {
+export function createBeforeRequestHookView(
+  context: BeforeRequestContext,
+  encodedForm?: string,
+): BeforeRequestContext {
   const { body } = context
   if (body === null || typeof body !== 'object' || isReadableStream(body)) {
     return context
@@ -123,7 +127,11 @@ export function createBeforeRequestHookView(context: BeforeRequestContext): Befo
     get headers() { return context.headers },
     set headers(value) { context.headers = value },
     get options() { return context.options },
-    get body() { return inspectionBody ??= snapshotRequestBody(body) },
+    get body() {
+      return inspectionBody ??= encodedForm === undefined
+        ? snapshotRequestBody(body)
+        : copyEncodedForm(encodedForm)
+    },
   }
 }
 

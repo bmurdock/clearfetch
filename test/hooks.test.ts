@@ -35,6 +35,41 @@ test('a beforeRequest hook cannot supply a missing body on a retryable POST', as
   assert.deepEqual(bodies, [null, null])
 })
 
+test('hooks inspect the exact custom URLSearchParams encoding sent by a single POST', async () => {
+  let serializations = 0
+  class SpaceParams extends URLSearchParams {
+    override toString(): string {
+      serializations++
+      return super.toString().replaceAll('+', '%20')
+    }
+  }
+  const body = new SpaceParams([['name', 'A B'], ['name', 'C+D']])
+  const inspected: string[] = []
+  const inspect: BeforeRequestHook = context => {
+    assert.ok(context.body instanceof URLSearchParams)
+    inspected.push(context.body.toString())
+    context.body.set('name', 'edited')
+    assert.equal(context.body.toString(), 'name=edited')
+  }
+  let sent: string | undefined
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    assert.equal(input.headers.get('content-type'), 'application/x-www-form-urlencoded;charset=UTF-8')
+    sent = await input.text()
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await request('https://example.test/upload', {
+      method: 'POST',
+      body,
+      hooks: { beforeRequest: [inspect, inspect] },
+    })
+  })
+  assert.equal(sent, 'name=A%20B&name=C%2BD')
+  assert.deepEqual(inspected, [sent, sent])
+  assert.equal(serializations, 1)
+  assert.deepEqual(body.getAll('name'), ['A B', 'C+D'])
+})
+
 test('a hook can change the destination and headers without changing caller or upload bytes', async () => {
   const source = new Uint8Array([0, 1, 2, 3])
   const observed: number[][] = []

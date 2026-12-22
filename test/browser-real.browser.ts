@@ -93,6 +93,20 @@ test('real browser handles native values created in another realm', {
       const query = new foreign.URLSearchParams('tag=admin&page=1&tag=editor')
       const queryResult = await client.get(new foreign.URL('/query', origin), { query })
 
+      const params = new URLSearchParams({ name: 'A B' })
+      params.toString = () => 'name=A%20B'
+      const nativeBody = await new Request(origin, { method: 'POST', body: params }).text()
+      let inspected: string | undefined
+      const submitted = await client.post('/params', {
+        body: params,
+        hooks: { beforeRequest: [({ body }: BeforeRequestContext) => {
+          inspected = body?.toString()
+        }] },
+      })
+      if (inspected !== nativeBody || submitted.body !== nativeBody) {
+        throw new Error('Form inspection and upload must match native Request serialization')
+      }
+
       const crossRealmURLClient = createClient({
         hooks: {
           beforeRequest: [
@@ -276,7 +290,7 @@ async function handleRequest(
   contentTypes.push(request.headers['content-type'] ?? '')
   requestContentTypes.set(url.pathname, contentTypes)
 
-  if (url.pathname === '/stream') {
+  if (url.pathname === '/stream' || url.pathname === '/params') {
     sendJson(response, { body: body.toString('utf8') })
     return
   }

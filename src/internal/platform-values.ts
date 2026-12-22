@@ -37,6 +37,20 @@ export function serializeSearchParams(value: unknown): string | undefined {
   }
 }
 
+// Parsing a form can change its spelling (e.g. %20 becomes +). Retain the
+// actual encoding until the owner of this copy edits its fields.
+export function copyEncodedForm(encoded: string): URLSearchParams {
+  const copy = new URLSearchParams(encoded)
+  const canonical = copy.toString()
+  if (canonical !== encoded) {
+    copy.toString = () => {
+      const current = URLSearchParams.prototype.toString.call(copy)
+      return current === canonical ? encoded : current
+    }
+  }
+  return copy
+}
+
 export function isReadableStream(value: unknown): value is ReadableStream {
   if (
     typeof ReadableStream === 'undefined' ||

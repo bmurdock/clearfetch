@@ -25,6 +25,7 @@ import {
 } from './normalize-request.js'
 import { mergeHooks, normalizeOnErrorHooks } from './hooks.js'
 import { parseResponse } from './parse-response.js'
+import { copyEncodedForm } from './platform-values.js'
 import {
   getRetryDelay,
   shouldRetryError,
@@ -176,12 +177,24 @@ export async function executeRequest<T = unknown>(
 async function runBeforeRequestHooks(
   context: ExecutionBeforeRequestContext,
 ): Promise<void> {
-  const signal = context.normalizedOptions.signal
-  for (const hook of context.normalizedOptions.hooks.beforeRequest) {
+  const { body, hooks, signal } = context.normalizedOptions
+  let encodedForm: string | undefined
+  if (
+    hooks.beforeRequest.length > 0 && !signal?.aborted &&
+    body instanceof URLSearchParams && body.toString !== URLSearchParams.prototype.toString
+  ) {
+    // Node honors a custom stringifier, while browsers serialize the entries.
+    // Use Fetch's body extraction once for both the upload and every hook.
+    // Response.text() would strip a leading UTF-8 byte order mark.
+    const bytes = await new Response(body).arrayBuffer()
+    encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+    context.normalizedOptions.body = copyEncodedForm(encodedForm)
+  }
+  for (const hook of hooks.beforeRequest) {
     if (signal?.aborted === true) {
       throw signal.reason
     }
-    const result = hook(createBeforeRequestHookView(context.hookContext))
+    const result = hook(createBeforeRequestHookView(context.hookContext, encodedForm))
     if (signal === undefined) {
       await result
     } else {
