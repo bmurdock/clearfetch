@@ -65,6 +65,45 @@ test('onError receives normalized failures after classification', async () => {
   )
 })
 
+for (const partial of [false, true]) {
+  test(`a diagnostic read failure ${partial ? 'after a chunk' : 'on the first read'} preserves the HTTP error`, async () => {
+    let reads = 0
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        reads += 1
+        if (partial && reads === 1) {
+          controller.enqueue(new TextEncoder().encode('partial'))
+          return
+        }
+        controller.error(new Error('diagnostic stream failed'))
+      },
+    }, { highWaterMark: 0 }), { status: 418 })
+    let attempts = 0
+    const observed: unknown[] = []
+
+    await withMockedFetch(async () => {
+      attempts += 1
+      return response
+    }, async () => {
+      await assert.rejects(request('https://api.example.com/users', {
+        retry: { attempts: 2, backoffMs: 0 },
+        hooks: { onError: [({ error }) => { observed.push(error) }] },
+      }), (error) => {
+        assert.ok(error instanceof HttpError)
+        assert.equal(error.status, 418)
+        assert.equal(error.response, response)
+        assert.equal(error.bodyText, undefined)
+        assert.equal(observed[0], error)
+        return true
+      })
+    })
+
+    assert.equal(attempts, 1)
+    assert.equal(observed.length, 1)
+    assert.equal(reads, partial ? 2 : 1)
+  })
+}
+
 test('a client observer cannot replace the failure seen by a request observer', async () => {
   const client = createClient({
     hooks: { onError: [context => {

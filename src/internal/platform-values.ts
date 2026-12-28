@@ -1,5 +1,11 @@
 import { ConfigError } from '../errors.js'
 
+// An instanceof check also covers proxies whose stringifier or platform
+// brand differs from an ordinary form. Let Fetch extract all of these once.
+export function isSearchParamsBody(body: BodyInit | null | undefined): body is URLSearchParams {
+  return typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams
+}
+
 export function snapshotRequestBody(body: BodyInit | null): BodyInit | null {
   if (body === null || typeof body === 'string') {
     return body
@@ -24,7 +30,27 @@ export function snapshotRequestBody(body: BodyInit | null): BodyInit | null {
     return formDataSnapshot
   }
 
+  // Browser Fetch treats unbranded iframe forms as text. Limit this fallback
+  // to form-like objects so other inputs still go through native validation.
+  if (
+    typeof body === 'object' && 'append' in body && 'getAll' in body &&
+    !isReadableStream(body) && !isBlob(body)
+  ) {
+    return String(body)
+  }
   return body
+}
+
+function isBlob(value: unknown): boolean {
+  if (typeof Blob === 'undefined') return false
+  const size = Object.getOwnPropertyDescriptor(Blob.prototype, 'size')?.get
+  if (size === undefined) return value instanceof Blob
+  try {
+    size.call(value)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // The native method checks the brand across realms and serializes in one pass.
@@ -52,15 +78,12 @@ export function copyEncodedForm(encoded: string): URLSearchParams {
 }
 
 export function isReadableStream(value: unknown): value is ReadableStream {
-  if (
-    typeof ReadableStream === 'undefined' ||
-    typeof value !== 'object' ||
-    value === null ||
-    Object.prototype.toString.call(value) !== '[object ReadableStream]'
-  ) {
+  if (typeof ReadableStream === 'undefined' || typeof value !== 'object' || value === null) {
     return false
   }
 
+  // A stream subclass can override its display tag. The native getter checks
+  // the brand across realms without reading or locking the upload.
   const lockedGetter = Object.getOwnPropertyDescriptor(
     ReadableStream.prototype,
     'locked',
@@ -90,16 +113,28 @@ function snapshotArrayBuffer(body: BodyInit): ArrayBuffer | undefined {
   return new Uint8Array(body as ArrayBuffer).slice().buffer
 }
 
-function snapshotFormData(body: BodyInit): FormData | undefined {
+function snapshotFormData(body: BodyInit): FormData | string | undefined {
   if (typeof FormData === 'undefined') {
     return undefined
   }
 
-  const entries = getFormDataEntries(body)
-  if (entries === undefined) {
-    return undefined
+  if (body instanceof FormData) {
+    const mode = formDataEncoding()
+    if (!mode.iteratesProxies) {
+      try {
+        FormData.prototype.has.call(body, '')
+      } catch {
+        // Fetch converts unbranded proxies to text in these implementations.
+        return String(body)
+      }
+    }
+    if (mode.iterates) return copyFormData(body)
   }
+  const entries = getFormDataEntries(body)
+  return entries === undefined ? undefined : copyFormData(entries)
+}
 
+function copyFormData(entries: Iterable<[string, FormDataEntryValue]>): FormData {
   const snapshot = new FormData()
   let NativeFile = typeof File === 'undefined' ? undefined : File
   for (const [name, value] of entries) {
@@ -120,7 +155,7 @@ function snapshotFormData(body: BodyInit): FormData | undefined {
       snapshot.append(name, file)
     } catch (cause) {
       throw new ConfigError(
-        'Retry is not supported for FormData files that cannot be cloned safely',
+        'Cannot safely clone a FormData file for request hooks or retries',
         cause,
       )
     }
@@ -138,6 +173,27 @@ function formDataFileConstructor(): typeof File {
   return file.constructor as typeof File
 }
 
+const formEncoders = new WeakMap<typeof Response, { iterates: boolean; iteratesProxies: boolean }>()
+
+// Fetch may iterate all forms, only branded forms, or read the stored entries
+// directly. Probe once per implementation without touching a caller's iterator.
+function formDataEncoding() {
+  const cached = formEncoders.get(Response)
+  if (cached) return cached
+  const probe = new FormData()
+  let iterated = false
+  probe[Symbol.iterator] = () => {
+    iterated = true
+    return probe.entries()
+  }
+  new Response(new Proxy(probe, {}))
+  const iteratesProxies = iterated
+  if (!iteratesProxies) new Response(probe)
+  const mode = { iterates: iterated, iteratesProxies }
+  formEncoders.set(Response, mode)
+  return mode
+}
+
 function getFormDataEntries(
   body: BodyInit,
 ): IterableIterator<[string, FormDataEntryValue]> | undefined {
@@ -148,7 +204,9 @@ function getFormDataEntries(
     // whose platform brand cannot be checked by the current realm's intrinsic.
   }
 
-  if (!hasFormDataShape(body)) {
+  // A browser reading only native entries will stringify an unbranded
+  // proxy, even when the proxy happens to expose working bound methods.
+  if (!hasFormDataShape(body) || !formDataEncoding().iterates) {
     return undefined
   }
 

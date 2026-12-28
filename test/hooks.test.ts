@@ -3,11 +3,13 @@ import { File as NodeFile } from 'node:buffer'
 import test from 'node:test'
 
 import {
+  AbortRequestError,
+  ConfigError,
   HttpError,
   NetworkError,
   TimeoutError,
 } from '../src/errors.js'
-import { createClient, type BeforeRequestHook } from '../src/index.js'
+import { createClient, type BeforeRequestHook, type RetryOptions } from '../src/index.js'
 import { request } from '../src/request.js'
 import {
   withMockedFetch,
@@ -34,6 +36,127 @@ test('a beforeRequest hook cannot supply a missing body on a retryable POST', as
   })
   assert.deepEqual(bodies, [null, null])
 })
+
+const singleAttemptPolicies: (false | RetryOptions)[] = [
+  false, { attempts: 1, retryOnMethods: ['POST'] }, { attempts: 2 },
+]
+for (const retry of singleAttemptPolicies) {
+  test(`a single POST captures form fields before callers can reuse them (${JSON.stringify(retry)})`, async () => {
+    const form = new FormData()
+    form.append('item', 'original')
+    const observed: string[] = []
+    const inspect: BeforeRequestHook = ({ body, options }) => {
+      assert.equal(options.maxAttempts, 1)
+      assert.ok(body instanceof FormData)
+      observed.push(String(body.get('item')))
+      body.set('item', 'hook edit')
+    }
+    await withMockedFetch(async input => {
+      assert.ok(input instanceof Request)
+      observed.push(String((await input.formData()).get('item')))
+      return new Response(null, { status: 204 })
+    }, async () => {
+      const pending = request('https://example.test/upload', {
+        method: 'POST',
+        body: form,
+        retry,
+        hooks: { beforeRequest: [inspect, inspect] },
+      })
+      form.set('item', 'caller edit')
+      await pending
+    })
+    assert.deepEqual(observed, ['original', 'original', 'original'])
+    assert.equal(form.get('item'), 'caller edit')
+  })
+}
+
+function selectedFields(form: FormData) {
+  const selected = new FormData()
+  for (const [name, value] of form.entries()) {
+    if (name !== 'omit') selected.append(name, value)
+  }
+  return selected.entries()
+}
+
+async function submittedFields(request: Request) {
+  const type = request.headers.get('content-type')?.split(';')[0]
+  // Some Fetch implementations treat an unbranded proxy as plain text.
+  const fields = type === 'multipart/form-data' ? [...await request.formData()] : await request.text()
+  return { type, fields }
+}
+
+for (const kind of ['subclass', 'proxy']) {
+  test(`a header-only hook preserves native FormData field selection (${kind})`, async () => {
+    class SelectedFields extends FormData {
+      override [Symbol.iterator]() { return selectedFields(this) }
+    }
+    const source = kind === 'subclass' ? new SelectedFields() : new FormData()
+    source.append('keep', 'first')
+    source.append('omit', 'private')
+    source.append('keep', 'second')
+    const body = kind === 'subclass' ? source : new Proxy(source, {
+      get(form, key) {
+        return key === Symbol.iterator ? () => selectedFields(form) : Reflect.get(form, key, form)
+      },
+    })
+    const url = 'https://example.test/upload'
+    const native = new Request(url, { method: 'POST', body })
+    let sent: Request | undefined
+    await withMockedFetch(async input => {
+      assert.ok(input instanceof Request)
+      sent = input
+      return new Response(null, { status: 204 })
+    }, async () => {
+      const pending = request(url, {
+        method: 'POST',
+        body,
+        hooks: { beforeRequest: [({ headers }) => { headers.set('x-test', 'set') }] },
+      })
+      source.set('keep', 'later')
+      await pending
+    })
+    assert.ok(sent)
+    assert.equal(sent.headers.get('x-test'), 'set')
+    assert.deepEqual(await submittedFields(sent), await submittedFields(native))
+  })
+}
+
+for (const encoding of ['default', 'custom']) {
+  test(`hooks isolate a bound URLSearchParams proxy with ${encoding} encoding`, async () => {
+    const target = new URLSearchParams('name=A+B&name=C%2BD')
+    const body = new Proxy(target, {
+      get(params, key) {
+        if (encoding === 'custom' && key === 'toString') {
+          return () => params.toString().replaceAll('+', '%20')
+        }
+        const value = Reflect.get(params, key, params)
+        return typeof value === 'function' ? value.bind(params) : value
+      },
+    })
+    const url = 'https://example.test/upload'
+    const native = new Request(url, { method: 'POST', body })
+    const expected = await native.text()
+    let sent: Request | undefined
+    const inspected: string[] = []
+    const inspect: BeforeRequestHook = ({ body }) => {
+      assert.ok(body instanceof URLSearchParams)
+      inspected.push(body.toString())
+      body.set('name', 'hook')
+    }
+    await withMockedFetch(async input => {
+      assert.ok(input instanceof Request)
+      sent = input
+      return new Response(null, { status: 204 })
+    }, async () => {
+      await request(url, { method: 'POST', body, hooks: { beforeRequest: [inspect, inspect] } })
+    })
+    assert.ok(sent)
+    assert.equal(sent.headers.get('content-type'), native.headers.get('content-type'))
+    assert.deepEqual(inspected, [expected, expected])
+    assert.equal(await sent.text(), expected)
+    assert.deepEqual(target.getAll('name'), ['A B', 'C+D'])
+  })
+}
 
 test('hooks inspect the exact custom URLSearchParams encoding sent by a single POST', async () => {
   let serializations = 0
@@ -68,6 +191,77 @@ test('hooks inspect the exact custom URLSearchParams encoding sent by a single P
   assert.deepEqual(inspected, [sent, sent])
   assert.equal(serializations, 1)
   assert.deepEqual(body.getAll('name'), ['A B', 'C+D'])
+})
+
+test('custom form bytes are captured once for the upload, hooks and retries', async () => {
+  const url = new URL('https://example.test/upload')
+  const body = new URLSearchParams({ name: 'A B' })
+  let calls = 0
+  body.toString = () => {
+    calls++
+    return '\uFEFFname=' + encodeURIComponent(body.get('name')!)
+  }
+  const seen: string[] = []
+  const sent: string[] = []
+  const inspect: BeforeRequestHook = context => {
+    if (context.options.attempt === 2) assert.equal(String(context.input), 'https://example.test/upload')
+    assert.ok(context.body instanceof URLSearchParams)
+    seen.push(context.body.toString())
+    context.body.set('name', 'edited')
+  }
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    sent.push(new TextDecoder('utf-8', { ignoreBOM: true }).decode(await input.arrayBuffer()))
+    return new Response(null, { status: sent.length === 1 ? 503 : 204 })
+  }, async () => {
+    const pending = request(url, {
+      method: 'POST',
+      body,
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+      hooks: { beforeRequest: [inspect, inspect] },
+    })
+    url.pathname = '/later'
+    body.set('name', 'later')
+    Object.defineProperty(body, Symbol.toStringTag, {
+      get() { throw new Error('read caller form after capture') },
+    })
+    await pending
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(sent, Array(2).fill('\uFEFFname=A%20B'))
+  assert.deepEqual(seen, Array(4).fill(sent[0]))
+})
+
+test('custom form failures retain attempt metadata and honor cancellation', async () => {
+  await withMockedFetch(async () => assert.fail('fetch should be skipped'), async () => {
+    for (const abort of [false, true]) {
+      const controller = new AbortController()
+      const body = new URLSearchParams()
+      const failure = new Error('serialization failed')
+      const reason = new Error('cancelled')
+      body.toString = () => {
+        if (abort) controller.abort(reason)
+        throw failure
+      }
+      const observed: unknown[] = []
+      await assert.rejects(request('https://example.test/upload', {
+        method: 'POST',
+        body,
+        signal: controller.signal,
+        hooks: {
+          beforeRequest: [() => assert.fail('hooks should be skipped')],
+          onError: [({ error, options }) => {
+            assert.equal(options?.attempt, 1)
+            observed.push(error)
+          }],
+        },
+      }), error => {
+        assert.deepEqual(observed, [error])
+        if (!abort) return error === failure
+        return error instanceof AbortRequestError && error.cause === reason
+      })
+    }
+  })
 })
 
 test('a hook can change the destination and headers without changing caller or upload bytes', async () => {
@@ -197,6 +391,38 @@ test('a single-attempt upload keeps its native stream available to fetch', async
       hooks: { beforeRequest: [({ body }) => { assert.equal(body, stream) }] },
     })
   })
+})
+
+test('a custom display tag does not make an upload stream replayable or change its bytes', async () => {
+  class UploadStream extends ReadableStream<Uint8Array> {
+    get [Symbol.toStringTag]() { return 'UploadStream' }
+  }
+  const body = new UploadStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([0, 255, 65]))
+      controller.close()
+    },
+  })
+  const url = 'https://example.test/upload'
+  const sent: number[][] = []
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    sent.push([...new Uint8Array(await input.arrayBuffer())])
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await assert.rejects(request(url, {
+      method: 'POST',
+      body,
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+    }), ConfigError)
+    assert.deepEqual(sent, [])
+    await request(url, {
+      method: 'POST',
+      body,
+      hooks: { beforeRequest: [({ headers }) => { headers.set('x-test', 'set') }] },
+    })
+  })
+  assert.deepEqual(sent, [[0, 255, 65]])
 })
 
 test('beforeRequest hooks run in client-then-request order', async () => {

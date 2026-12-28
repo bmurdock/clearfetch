@@ -6,12 +6,36 @@ A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript
 npm install @gavoryn/clearfetch
 ```
 
-For upgrade steps from 1.x through 4.x, see the
-[5.0.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v5.0.0/MIGRATION.md).
+For upgrade steps and changes since 5.0.0, see the
+[migration guide](https://github.com/bmurdock/clearfetch/blob/main/MIGRATION.md).
 
 ## Why clearfetch?
 
-Use clearfetch when you want a thin layer over native `fetch`, not a separate transport abstraction.
+Use clearfetch to share request defaults, handle HTTP errors, and parse
+responses consistently across an application.
+
+For example, reading JSON from an endpoint that can return an empty body
+requires checking the status and handling the empty case with native `fetch`.
+
+```ts
+const response = await fetch('https://api.example.com/profile')
+if (!response.ok) {
+  await response.body?.cancel()
+  throw new Error(`HTTP ${response.status}`)
+}
+const text = await response.text()
+const profile = text === '' ? undefined : JSON.parse(text)
+```
+
+With clearfetch, `request` handles those checks. A non-2xx response throws
+`HttpError`, invalid JSON throws `ParseError`, and an empty success returns
+`undefined`.
+
+```ts
+import { request } from '@gavoryn/clearfetch'
+
+const profile = await request('https://api.example.com/profile')
+```
 
 Choose it when you want:
 
@@ -33,16 +57,6 @@ clearfetch is intentionally narrow. It is probably not the right client if you n
 Hooks are intentionally not axios-style interceptors.
 
 ## Usage
-
-### One-off request
-
-```ts
-import { request } from '@gavoryn/clearfetch'
-
-const user = await request<{ id: string; name: string }>(
-  'https://api.example.com/users/123',
-)
-```
 
 ### Reusable client
 
@@ -129,6 +143,17 @@ async function uploadAvatar(file: File) {
 }
 ```
 
+Finish preparing the payload before calling clearfetch. You can reuse a
+buffer or change form fields immediately after the call. Each attempt and
+each hook sees the original contents, including just the visible bytes of a
+binary view. An upload stream remains single-use. Leave it unread, unlocked,
+and uncancelled.
+
+Clearfetch follows the runtime's native `Request` behavior for custom
+`URLSearchParams` encodings and `FormData` field selection, including on
+retries. Node and browsers can treat an overridden form iterator differently.
+For consistent results, put only the fields you intend to send into the form.
+
 ### Extended client defaults
 
 ```ts
@@ -151,6 +176,8 @@ Request-level options override client defaults. Request headers replace matching
 client header values, while client hooks run before request hooks and each hook
 list retains its definition order.
 
+### Credentials and redirects
+
 When a client has a `baseURL`, clearfetch removes `Authorization`, `Cookie`,
 `Set-Cookie`, `Proxy-Authorization`, `X-API-Key`, and `Api-Key` before sending a
 request to a different origin. Origin includes the scheme, host, and port.
@@ -159,20 +186,36 @@ also applies to URL overrides and to credentials supplied per request or by a
 hook. If the base URL has an opaque origin, clearfetch removes the listed
 headers for every destination.
 
-**Changed in 4.0.0.** When `extend()` changes an established base
-origin, it removes these inherited header defaults before applying the child's
-headers. In 3.0.0, an extension inherits the parent headers even when it changes
-origins. Use a separate client for each authenticated service on that version.
-Hooks are inherited in both versions, so create a separate client if a parent
-hook supplies a service-specific credential.
+When `extend()` changes an established base origin, it drops inherited
+sensitive header defaults before applying the child's headers. Hooks still
+run on child clients. Use separate clients if hooks supply service-specific
+credentials. Without a `baseURL`, the caller chooses the destination for
+all supplied headers.
 
-Clients that previously sent any of these headers to another origin must use a
-client scoped to that destination or supply the headers on a one-off
-`request()`. A client created without a `baseURL` sends headers to its
-caller-selected URL. Native fetch controls redirects and browser-managed
-credentials after handoff. See the
-[3.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v3.0.0/MIGRATION.md#migrate-from-2x-to-300)
-for examples.
+**The origin check applies to the request handed to fetch.** With the native
+default `redirect: 'follow'`, a redirect can forward `X-API-Key` or `Api-Key`
+to another origin. Use `redirect: 'error'` to reject every redirect, including
+same-origin redirects, before contacting the redirect destination.
+
+```ts
+import { createClient } from '@gavoryn/clearfetch'
+
+const billing = createClient({
+  baseURL: 'https://billing.example.com',
+  redirect: 'error',
+})
+
+async function loadInvoice(apiKey: string) {
+  return billing.get('/invoices/42', { headers: { 'X-API-Key': apiKey } })
+}
+```
+
+The same option works on `request()`, `extend()` and individual client calls.
+An explicit `'follow'` overrides inherited blocking. Native fetch reports a
+blocked redirect as a network failure. An enabled retry policy can retry the
+original URL with the same protection. Clearfetch rejects `'manual'` and
+other unsupported values with `ConfigError`. The browser manages its own
+credentials.
 
 ### Conservative retries
 
@@ -236,7 +279,7 @@ try {
   await promise
 } catch (error) {
   if (error instanceof AbortRequestError) {
-    console.error('Request cancelled', error.cause)
+    console.error('Request cancelled')
   } else {
     throw error
   }
@@ -262,7 +305,10 @@ const api = createClient({
     ],
     onError: [
       async (context) => {
-        console.error(context.error)
+        console.error('Request failed', {
+          status: context.response?.status,
+          attempt: context.options?.attempt,
+        })
       },
     ],
   },
@@ -270,9 +316,8 @@ const api = createClient({
 ```
 
 `onError` observes failures from request normalization, `beforeRequest` hooks,
-retry rebuilds, and request construction before they are re-thrown. Version
-4.0.0 also reports failures while taking the initial retry
-snapshot. Retry-backoff aborts are normalized to
+retry snapshots and rebuilds, and request construction before they are
+re-thrown. Retry-backoff aborts are normalized to
 `AbortRequestError`, passed through `onError`, and re-thrown. Each
 `afterResponse` hook receives its own cloned `Response`, so reading the body in
 one hook does not consume the response used by another hook, normal parsing, or
@@ -288,7 +333,7 @@ Hook scope is intentionally narrow:
 - `afterResponse` and `onError` are observational only apart from throwing
 - `context.options` is read-only hook metadata, including the query record and its arrays
 
-**Changed in 5.0.0.** Each hook that reads mutable, replayable body data
+Each hook that reads mutable, replayable body data
 gets its own inspection copy. Editing form fields, search parameters or bytes
 in that copy leaves the upload, later hooks and retries unchanged. Binary
 views expose the selected bytes as a `Uint8Array`. Avoid reading large bodies
@@ -339,6 +384,9 @@ sensitive values before writing application-owned diagnostics.
 By default, it redacts exact case-insensitive matches for `authorization`,
 `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, and `api-key`.
 Pass `headerNames` to redact additional names alongside these defaults.
+Choose the fields you log explicitly. A complete error can contain request
+headers, query values, response text, or a caller-supplied cause. Redacting
+headers only changes the returned copy.
 
 ```ts
 import { createClient, redactHeaders } from '@gavoryn/clearfetch'
@@ -347,8 +395,8 @@ const api = createClient({
   hooks: {
     beforeRequest: [
       (context) => {
-        const safeHeaders = redactHeaders(context.headers)
-        console.log(Object.fromEntries(safeHeaders))
+        const safeHeaders = redactHeaders(context.headers, { headerNames: ['x-session'] })
+        console.log('Session header', safeHeaders.get('x-session'))
       },
     ],
   },
@@ -379,17 +427,17 @@ try {
   if (!isHttpClientError(error)) {
     throw error
   } else if (error instanceof HttpError) {
-    console.error(error.status, error.bodyText)
+    console.error('HTTP request failed', error.status)
   } else if (error instanceof ParseError) {
-    console.error(error.bodyText)
+    console.error('Response parsing failed', error.responseType)
   } else if (error instanceof TimeoutError) {
     console.error(error.timeout)
   } else if (error instanceof NetworkError) {
-    console.error('Network request failed', error.cause)
+    console.error('Network request failed')
   } else if (error instanceof AbortRequestError) {
-    console.error('Request cancelled', error.cause)
+    console.error('Request cancelled')
   } else if (error instanceof ConfigError) {
-    console.error('Invalid request configuration', error.message)
+    console.error('Invalid request configuration')
   }
 }
 ```
@@ -398,7 +446,8 @@ The exported error classes cover configuration, network, timeout, cancellation,
 HTTP-status, and response-parsing failures. `isHttpClientError()` can identify
 the library's error types before more specific `instanceof` handling.
 
-Use `HttpError.bodyText` as the diagnostic payload. Capture is limited to
+Treat `HttpError.bodyText` and `ParseError.bodyText` as sensitive. For HTTP
+errors the diagnostic capture is limited to
 16,384 UTF-16 code units, with a 250 ms budget for streamed reads. It may be partial or absent.
 Truncated captures include a `...[truncated]` suffix after the captured text. Use `HttpError.response`
 for status and headers, and do not assume its body remains readable.
@@ -505,9 +554,9 @@ const user = User.parse(data)
 - Timeout aborts surface as `TimeoutError`.
 - External abort reasons are preserved as `AbortRequestError.cause` when the platform exposes them.
 - Retry backoff waits are abortable.
-- Retry attempts reuse a snapshot of the initially normalized URL, headers, retry policy, and request body. JSON bodies are serialized once before the first attempt.
+- Retry attempts reuse the initial URL, headers, redirect policy, retry policy, and prepared body. JSON bodies are serialized once before the first attempt.
 - Client defaults are snapshotted at client creation, including mutable `URL` values created in another browser realm.
-- Retryable `FormData` file values that the current runtime cannot clone safely are rejected instead of being coerced into different payloads.
+- Requests with `beforeRequest` hooks or multiple attempts fail with `ConfigError` if the runtime cannot safely copy a `FormData` file.
 - Timeout windows start after `beforeRequest` hooks complete.
 - Retry backoff waits do not consume per-attempt timeout windows.
 - If `beforeRequest` replaces `context.url`, that replacement is final. Previously resolved `baseURL` and query parameters are not reapplied to the replacement URL.
@@ -530,6 +579,16 @@ clearfetch currently supports:
 - Node.js `18.x` and newer for package compatibility
 - modern browsers with native `fetch`, `Request`, `Response`, `Headers`, `URL`, and `AbortController`
 - TypeScript `5.0` through `7.x` for the published declaration surface
+
+The installed package is checked with strict declaration checking in these environments.
+
+| Consumer types | Tested compilers |
+| --- | --- |
+| ES2022 with DOM and DOM.Iterable | TypeScript 5.0, 6 and 7 |
+| ES2022 with Node types and no DOM libraries | TypeScript 6 and 7 |
+
+Node-only TypeScript 5.0 is unverified. The project's locked Node declarations
+require a newer compiler. Use Node declarations compatible with your compiler.
 
 The package is ESM-only and does not target legacy runtimes or polyfill-driven environments.
 Features that accept `Blob`, `File`, `FormData`, `URLSearchParams`, or
@@ -564,7 +623,7 @@ The public package surface is intentionally narrow:
 
 - the root export provides the supported runtime API and public types
 - internal implementation modules are not part of the supported import contract
-- `NormalizedRequestOptions` is no longer exported in 2.0.0; use `RequestOptions`, `ClientDefaults`, or `HookRequestOptions` for the corresponding public boundary
+- use `RequestOptions`, `ClientDefaults`, and `HookRequestOptions` at the request, client, and hook boundaries
 - the npm tarball contains the built files in `dist/`, the package manifest, README, and license. The package defines no lifecycle scripts
 - JavaScript source maps remain available for mapped stack traces; declaration maps are omitted because TypeScript source files are not shipped
 - unused internal declarations and empty JavaScript stubs for type-only modules are excluded from the tarball; the full development build is retained
@@ -595,7 +654,7 @@ for choosing checks by risk and reporting the limits of local evidence.
 - `npm run test:types-compat`: build and compile a consumer fixture with the TypeScript 5.0 minimum, TypeScript 6.0 transition compiler, and current TypeScript 7.x compiler
 
 The benchmark harness covers large query objects, retry-context rebuilding,
-response hooks, and retryable request bodies. Reports are environment-labeled
+response hooks, and single-attempt and retryable uploads. Reports are environment-labeled
 observations rather than performance guarantees. See
 [the benchmark guide](https://github.com/bmurdock/clearfetch/blob/main/benchmark/README.md)
 for recording and comparison guidance.

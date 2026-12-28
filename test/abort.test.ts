@@ -443,9 +443,14 @@ test('external aborts during afterResponse hooks stay AbortRequestError', async 
   }
 })
 
-test('timeout settles before a later clearfetch error thrown by an afterResponse hook', async () => {
+test('timeout settles before a later clearfetch error thrown by an afterResponse hook', {
+  timeout: 2_000,
+}, async () => {
   const originalFetch = globalThis.fetch
   const hookError = new ConfigError('late hook failure')
+  let hookStarted = false
+  let releaseHook!: () => void
+  const hookGate = new Promise<void>((resolve) => { releaseHook = resolve })
 
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ ok: true }))
@@ -458,7 +463,8 @@ test('timeout settles before a later clearfetch error thrown by an afterResponse
           hooks: {
             afterResponse: [
               async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25))
+                hookStarted = true
+                await hookGate
                 throw hookError
               },
             ],
@@ -470,75 +476,49 @@ test('timeout settles before a later clearfetch error thrown by an afterResponse
         error.cause instanceof DOMException &&
         error.cause.name === 'AbortError',
     )
+    assert.equal(hookStarted, true)
   } finally {
     globalThis.fetch = originalFetch
+    // A second timer could fire first under load. Make the failure explicitly late.
+    releaseHook()
+    await new Promise<void>((resolve) => setImmediate(resolve))
   }
 })
 
-test('external abort classification overrides clearfetch errors thrown by afterResponse hooks', async () => {
-  const originalFetch = globalThis.fetch
-  const controller = new AbortController()
-  const reason = new Error('stop response inspection')
+for (const reason of [new Error('stop response inspection'), null]) {
+  test(`abort during afterResponse preserves the ${reason === null ? 'explicit null' : 'Error'} cause before a late hook failure`, {
+    timeout: 2_000,
+  }, async (t) => {
+    const controller = new AbortController()
+    let enterHook!: () => void
+    let releaseHook!: () => void
+    const entered = new Promise<void>(resolve => { enterHook = resolve })
+    const gate = new Promise<void>(resolve => { releaseHook = resolve })
+    t.after(async () => {
+      releaseHook()
+      await new Promise<void>(resolve => setImmediate(resolve))
+    })
 
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ ok: true }))
+    await withMockedFetch(async () => new Response('ok'), async () => {
+      const pending = request('https://api.example.com/users', {
+        signal: controller.signal,
+        hooks: {
+          afterResponse: [async () => {
+            enterHook()
+            await gate
+            throw new ConfigError('late hook failure')
+          }],
+        },
+      })
 
-  const abortId = setTimeout(() => controller.abort(reason), 5)
-  try {
-    await assert.rejects(
-      () =>
-        request('https://api.example.com/users', {
-          signal: controller.signal,
-          hooks: {
-            afterResponse: [
-              async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25))
-                throw new ConfigError('late hook failure')
-              },
-            ],
-          },
-        }),
-      (error) =>
-        error instanceof AbortRequestError &&
-        error.cause === reason,
-    )
-  } finally {
-    clearTimeout(abortId)
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('afterResponse abort classification preserves an explicit null reason', async () => {
-  const originalFetch = globalThis.fetch
-  const controller = new AbortController()
-
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ ok: true }))
-
-  const abortId = setTimeout(() => controller.abort(null), 5)
-  try {
-    await assert.rejects(
-      () =>
-        request('https://api.example.com/users', {
-          signal: controller.signal,
-          hooks: {
-            afterResponse: [
-              async () => {
-                await new Promise((resolve) => setTimeout(resolve, 25))
-                throw new ConfigError('late hook failure')
-              },
-            ],
-          },
-        }),
-      (error) =>
-        error instanceof AbortRequestError &&
-        error.cause === null,
-    )
-  } finally {
-    clearTimeout(abortId)
-    globalThis.fetch = originalFetch
-  }
-})
+      await Promise.race([entered, pending])
+      controller.abort(reason)
+      await assert.rejects(pending, error =>
+        error instanceof AbortRequestError && error.cause === reason,
+      )
+    })
+  })
+}
 
 for (const [label, reason] of [
   ['default', undefined],

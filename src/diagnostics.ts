@@ -1,10 +1,10 @@
-import type { RedactHeadersOptions } from './types.js'
+import type { HeaderInput, RedactHeadersOptions } from './types.js'
 import { SENSITIVE_HEADER_NAMES } from './internal/sensitive-headers.js'
 
 const DEFAULT_REPLACEMENT = '[redacted]'
 
 export function redactHeaders(
-  headers: HeadersInit,
+  headers: HeaderInput,
   options: RedactHeadersOptions = {},
 ): Headers {
   const redacted = new Headers(headers)

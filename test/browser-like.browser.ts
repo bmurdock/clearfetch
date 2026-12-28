@@ -92,7 +92,7 @@ test('retry snapshots FormData bodies created in another realm', () => {
   }
 })
 
-test('retry rejects uncloneable foreign FormData files', () => {
+test('hooks and retries reject uncloneable foreign FormData files', () => {
   const window = new Window()
 
   try {
@@ -102,25 +102,18 @@ test('retry rejects uncloneable foreign FormData files', () => {
       new window.File(['ABC'], 'example.txt', { type: 'text/plain' }),
     )
 
-    assert.throws(
-      () =>
-        createBeforeRequestContext(
-          'https://api.example.com/users',
-          {},
-          {
-            method: 'POST',
-            body: body as unknown as FormData,
-            retry: {
-              attempts: 2,
-              retryOnMethods: ['POST'],
-            },
-          },
-        ),
-      (error) =>
-        error instanceof ConfigError &&
-        error.message ===
-          'Retry is not supported for FormData files that cannot be cloned safely',
-    )
+    for (const retry of [false, true]) {
+      assert.throws(
+        () => createBeforeRequestContext('https://api.example.com/users', {}, {
+          method: 'POST',
+          body: body as unknown as FormData,
+          retry: retry ? { attempts: 2, retryOnMethods: ['POST'] } : false,
+          hooks: { beforeRequest: retry ? [] : [() => {}] },
+        }),
+        (error) => error instanceof ConfigError &&
+          error.message === 'Cannot safely clone a FormData file for request hooks or retries',
+      )
+    }
   } finally {
     window.close()
   }

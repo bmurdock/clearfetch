@@ -25,7 +25,7 @@ import {
 } from './normalize-request.js'
 import { mergeHooks, normalizeOnErrorHooks } from './hooks.js'
 import { parseResponse } from './parse-response.js'
-import { copyEncodedForm } from './platform-values.js'
+import { copyEncodedForm, isSearchParamsBody } from './platform-values.js'
 import {
   getRetryDelay,
   shouldRetryError,
@@ -51,6 +51,7 @@ export async function executeRequest<T = unknown>(
   // full execution context per attempt so hook mutations do not leak across retries.
   let initialContext: ExecutionBeforeRequestContext | undefined
   let contextSnapshot: BeforeRequestContextSnapshot | undefined
+  let encodedForm: string | undefined
   let observers: OnErrorHook[] | undefined
   // Capture valid observers before other hook validation can fail. Never
   // re-read caller-owned hooks to report a later preparation failure.
@@ -76,6 +77,7 @@ export async function executeRequest<T = unknown>(
 
   const { maxAttempts } = initialContext.hookContext.options
   const { hooks, method: verb, retry, signal, timeout: timeoutMs } = initialContext.normalizedOptions
+  const hasBeforeHooks = hooks.beforeRequest.length > 0
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let context: ExecutionBeforeRequestContext | undefined
     let request: Request | undefined
@@ -88,7 +90,27 @@ export async function executeRequest<T = unknown>(
         : createBeforeRequestContextFromSnapshot(contextSnapshot, attempt)
       const { options: metadata } = context.hookContext
       try {
-        await runBeforeRequestHooks(context)
+        const { body } = context.normalizedOptions
+        if (
+          attempt === 1 && (hasBeforeHooks || maxAttempts > 1) &&
+          !signal?.aborted && isSearchParamsBody(body)
+        ) {
+          // Native extraction starts synchronously, after retry inputs are saved.
+          // Response.text() would strip a leading UTF-8 byte order mark.
+          const extracted = new Response(body)
+          const bytes = await extracted.arrayBuffer()
+          encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+          // A browser may extract a proxied form as plain text.
+          const captured = extracted.headers.get('content-type')?.startsWith('text/plain')
+            ? encodedForm
+            : copyEncodedForm(encodedForm)
+          context.normalizedOptions.body = captured
+          if (contextSnapshot) contextSnapshot.options.body = captured
+        }
+        // Without hooks the native Request can capture the body before we yield.
+        if (hasBeforeHooks || signal?.aborted) {
+          await runBeforeRequestHooks(context, encodedForm)
+        }
       } catch (error) {
         if (!signal?.aborted) throw error
         throw new AbortRequestError(
@@ -176,20 +198,9 @@ export async function executeRequest<T = unknown>(
 
 async function runBeforeRequestHooks(
   context: ExecutionBeforeRequestContext,
+  encodedForm: string | undefined,
 ): Promise<void> {
-  const { body, hooks, signal } = context.normalizedOptions
-  let encodedForm: string | undefined
-  if (
-    hooks.beforeRequest.length > 0 && !signal?.aborted &&
-    body instanceof URLSearchParams && body.toString !== URLSearchParams.prototype.toString
-  ) {
-    // Node honors a custom stringifier, while browsers serialize the entries.
-    // Use Fetch's body extraction once for both the upload and every hook.
-    // Response.text() would strip a leading UTF-8 byte order mark.
-    const bytes = await new Response(body).arrayBuffer()
-    encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
-    context.normalizedOptions.body = copyEncodedForm(encodedForm)
-  }
+  const { hooks, signal } = context.normalizedOptions
   for (const hook of hooks.beforeRequest) {
     if (signal?.aborted === true) {
       throw signal.reason

@@ -3,6 +3,7 @@ import type { ClientDefaults } from '../types.js'
 import { mergeHooks } from './hooks.js'
 import {
   normalizeParseJson,
+  normalizeRedirect,
   normalizeResponseType,
   normalizeTimeout,
   toAbsoluteURL,
@@ -34,7 +35,7 @@ export function snapshotClientDefaults(defaults: ClientDefaults): ClientDefaults
   }
 
   const snapshot: ClientDefaults = {}
-  const { baseURL, headers, timeout, responseType, retry, hooks, parseJson } = defaults
+  const { baseURL, headers, redirect, timeout, responseType, retry, hooks, parseJson } = defaults
   if (baseURL === null) {
     throw new ConfigError('`baseURL` must be a string or URL')
   }
@@ -44,6 +45,7 @@ export function snapshotClientDefaults(defaults: ClientDefaults): ClientDefaults
 
   snapshotBaseURL(snapshot, baseURL)
   if (headers !== undefined) snapshot.headers = createHeaders(headers)
+  if (redirect !== undefined) snapshot.redirect = normalizeRedirect(redirect)
   const validTimeout = normalizeTimeout(timeout)
   if (validTimeout !== undefined) snapshot.timeout = validTimeout
   if (responseType !== undefined) snapshot.responseType = normalizeResponseType(responseType)
@@ -59,6 +61,9 @@ function mergeScalarDefaults(
   child: ClientDefaults,
 ): void {
   snapshotBaseURL(merged, child.baseURL ?? parent.baseURL)
+
+  const redirect = child.redirect ?? parent.redirect
+  if (redirect !== undefined) merged.redirect = redirect
 
   const timeout = child.timeout ?? parent.timeout
   if (timeout !== undefined) {

@@ -51,15 +51,32 @@ This package is intentionally designed to reduce attack surface:
 
 These choices reduce risk, but they do not eliminate the need for careful review, secure release practices, and responsible disclosure.
 
-For a client with a `baseURL`, clearfetch scopes its built-in sensitive headers
-to that client's origin on the final request passed to fetch. In 3.0.0,
-changing the origin with `extend()` carries the parent's header defaults to
-the child. Use separate clients for separate authenticated services. Version
-4.0.0 drops inherited sensitive header defaults across origins.
-Authentication hooks still run on child clients. Native fetch handles
-redirects and browser-managed credentials. Applications own destination
-validation and the handling of custom credential headers. See
-[extended client defaults](./README.md#extended-client-defaults).
+### Credentials, redirects and logging
+
+For clients with a `baseURL`, clearfetch checks the destination after hooks
+run and removes built-in sensitive headers on a different origin. Extensions
+that switch an established origin drop inherited sensitive header defaults.
+Inherited authentication hooks still run. Use a separate client for each
+authenticated service.
+
+This check covers only the request handed to native fetch. With the default
+`redirect: 'follow'`, API keys such as `X-API-Key` and `Api-Key` can reach a
+different origin on a redirect. Set `redirect: 'error'` to reject redirects
+before the next hop. This blocks same-origin redirects too. Requests and
+extensions can override that default, so keep control of the options you pass.
+Versions through 5.0.0 do not expose redirect blocking. For those versions,
+use native fetch with `redirect: 'error'` when blocking is required.
+
+Validate the original destination and any hook replacements. Applications
+own custom credential headers. Browsers manage their own credentials.
+See [credentials and redirects](./README.md#credentials-and-redirects).
+
+Log selected metadata such as HTTP status and attempt count. Whole errors,
+causes and diagnostic bodies can reveal credentials, query values or private
+response data. `redactHeaders()` only sanitizes a copy of the supplied headers.
+Specify additional sensitive header names for your application.
+
+### Development and publication
 
 The development and release path adds several supply-chain controls without
 changing the consumer package:

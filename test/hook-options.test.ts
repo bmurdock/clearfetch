@@ -15,6 +15,7 @@ function createOptions(
 ): NormalizedRequestOptions {
   return {
     method: 'GET',
+    redirect: 'follow',
     headers: new Headers(),
     responseType: 'json',
     retry: false,

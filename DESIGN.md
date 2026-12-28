@@ -168,6 +168,12 @@ type-surface changes do not silently raise the floor or break a supported major
 version. Future TypeScript major versions become supported only after explicit
 validation.
 
+The packed consumer runs with ES2022 and DOM declarations on all three
+compilers. A separate ES2022 consumer loads only the locked Node declarations
+on TypeScript 6 and 7. Those declarations require a newer compiler than
+TypeScript 5.0, so the Node-only 5.0 combination is unverified. Both consumers
+check declarations strictly and exercise accepted and rejected inputs.
+
 ### Module strategy
 
 The package is designed as a modern module-first library. Export behavior must be explicit and restricted through `package.json` export maps.
@@ -310,9 +316,9 @@ This distinction is important for correctness, observability, and developer ergo
 The request lifecycle is defined as follows:
 
 1. Merge and validate client defaults and request options, including headers.
-2. Resolve the URL and query, prepare the body, and capture a snapshot if the policy allows multiple attempts.
+2. Resolve the URL and query, fix the replayable payload at call time, and snapshot the attempt settings if retries are eligible.
 3. Run the attempt's `beforeRequest` hooks.
-4. Start the attempt timeout, compose the abort signal, and build the `Request`. Apply the credential policy to the final URL and headers.
+4. Start the attempt timeout, compose the abort signal, and build the `Request` with the selected redirect policy. Apply the credential policy to the final URL and headers.
 5. Call `fetch`, then run `afterResponse` hooks when a response arrives.
 6. Evaluate the HTTP status. For a successful response, parse the selected mode or return the original raw `Response`.
 7. On an eligible failure with attempts remaining, wait for backoff, rebuild from the snapshot, and return to step 3. On a terminal failure, run `onError` before rejecting the request.
@@ -338,6 +344,7 @@ The request configuration supports only the options needed for the core use case
 - query parameters
 - raw body
 - JSON body helper
+- native redirect policy
 - timeout
 - signal
 - response type
@@ -351,6 +358,7 @@ Client defaults may include:
 
 - base URL
 - default headers
+- default redirect policy
 - default timeout
 - default response type
 - default retry behavior
@@ -376,6 +384,7 @@ Examples of invalid configurations include:
 - timeout or retry-delay values above the platform timer maximum of `2,147,483,647` milliseconds
 - malformed base URL
 - unsupported response type
+- redirect mode other than `'follow'` or `'error'`
 - invalid abort signal
 - invalid retry values, including explicit `null` nested fields
 
@@ -441,8 +450,8 @@ A client's `baseURL` scopes the built-in sensitive headers listed in
 hooks run, request construction removes those headers if the final URL's scheme,
 host, or port differs from the base origin, or if the base origin is opaque.
 This applies to default, per-request, and hook-supplied headers on every
-attempt. Requests without a `baseURL` use their supplied headers. Native fetch
-handles any subsequent redirects.
+attempt. Requests without a `baseURL` use their supplied headers. The
+[redirect policy](#redirect-behavior) controls what happens after handoff.
 
 During `extend()`, the parent origin governs inheritance of sensitive header
 defaults. Remove those headers when crossing origins, then apply explicit child
@@ -519,11 +528,26 @@ The `body` option allows callers to pass a valid fetch-compatible body directly.
 
 The package should not reinterpret or transform raw bodies except where strictly necessary to construct the request.
 
-Only the prepared body is used to construct requests. A hook that reads a
-mutable replayable body gets a private inspection copy on first access.
-This protects both the upload and later hooks without copying large bodies
-for header-only hooks. Copy only the visible bytes of a binary view. Native
-streams remain single-use and must be left unread and unlocked by hooks.
+Capture replayable contents before returning control to the caller. On a
+single attempt with no `beforeRequest` hooks, construct the native `Request`
+synchronously so it owns the data without another library copy. When hooks
+or retries need a stable payload, capture mutable data once before the first
+wait. Only copy the visible bytes of a binary view. A hook that reads mutable
+data gets a private inspection copy on first access. Header-only hooks avoid
+this additional inspection copy.
+
+Capture the fields the native multipart encoder would submit. Some runtimes
+use the form's iterator and others use the stored entries. Never run a
+caller-supplied iterator just to detect which behavior applies.
+
+When a snapshot is needed for `URLSearchParams`, let the runtime extract the
+encoding once. Even a proxy that passes the brand check can supply a custom
+stringifier. Treat unbranded inputs that Fetch converts to text as text.
+The initial request, inspection copies and retries must match the
+native bytes on that runtime, including noncanonical escapes and a leading
+UTF-8 byte order mark. Preserve the native content type unless the caller
+sets it. Native streams remain single-use and must be left unread and unlocked
+by hooks.
 
 ### JSON body convenience
 
@@ -917,8 +941,8 @@ The package must also reject retry-eligible execution for streaming request bodi
 
 Form data files must be copied without coercing their contents or metadata. If
 the current runtime cannot safely clone a file value from another realm or
-implementation, normalization must reject the retryable request rather than
-silently replaying a different payload.
+implementation, normalization must reject requests that require a copy for
+`beforeRequest` hooks or multiple attempts with `ConfigError`.
 
 Form data replay guarantees equivalent field values and file contents, names,
 and media types. Both retry snapshots and hook inspection copies preserve
@@ -993,11 +1017,24 @@ Applications that own diagnostics may use the public `redactHeaders()` helper to
 
 Custom `headerNames` add to this list; they do not disable built-in redaction.
 
+Diagnostic examples should select fields such as status, attempt number, or
+error code. Never assume an error object, cause, body capture, or URL is safe
+to log. Header redaction does not sanitize those values.
+
 ### Redirect behavior
 
-Redirect handling should default to platform behavior unless explicitly exposed and documented.
+Use native `Request.redirect`. The default is `'follow'`. Client defaults,
+extensions and request options may select `'error'` to reject all redirects,
+including same-origin ones. A request override takes precedence. Validate
+the mode before fetch, expose it in read-only hook metadata and retain it
+across attempts. Do not expose manual redirects or follow a redirect in
+library code.
 
-The package must not introduce surprising redirect behavior on its own.
+The base-origin header check runs before fetch. It cannot filter a second
+request made by native redirect following. In particular, `X-API-Key` and
+`Api-Key` can cross origins. With `'error'`, a redirect causes a fetch
+rejection that follows normal network error classification. An eligible
+retry may contact the original endpoint again with the same redirect policy.
 
 ### SSRF awareness
 
@@ -1161,6 +1198,8 @@ The following invariants are part of the design contract.
 * request-level options override client defaults
 * header merging is deterministic
 * retry attempts do not re-read caller-owned request configuration
+* reusing mutable upload data immediately after the call cannot alter any attempt
+* changing retry eligibility preserves the native raw payload, subject to multipart boundary generation
 * `json` and `body` are mutually exclusive
 * invalid configuration fails before network execution
 * timeout timers are always cleaned up
@@ -1253,7 +1292,10 @@ Changes to the following behaviors should be treated with high caution because t
 
 Any change to these areas is likely breaking or at least behaviorally important and should be evaluated accordingly.
 
-The package should prefer stability over clever iteration once the core contract is established.
+Review each candidate against the last published behavior and declarations.
+Group incompatible changes into a planned major release. A compatible minor
+release should explain observable fixes, any caller action and the opt-in
+features in the changelog and link to the tagged migration guide.
 
 ---
 
