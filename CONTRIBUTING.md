@@ -23,12 +23,13 @@ layer when it can catch a different failure.
 
 | Risk | Evidence to collect |
 |---|---|
-| Invalid input or misplaced credentials | Inspect the final native request after hooks. For rejected input, verify that fetch never ran. |
+| Invalid input or misplaced credentials | Inspect the final native request after hooks. For rejected input, verify that fetch never ran. Use only dummy markers and two loopback servers to check that a blocked redirect destination receives no request. |
+| Caller reuse changes an upload | Mutate the input immediately after the call and compare hook views and server bytes with native Fetch. Include single attempts, excluded methods and retries. |
 | A retry sends different data or repeats a write | Control successive failures and recovery. Assert the attempt count, payloads and terminal observations. Check that caller-owned data survives. |
 | Cancellation leaves work running | Control the point of cancellation. Check the error and cause, absence of later attempts, and cleanup. Use the local HTTP suite for native streams, sockets and garbage collection. |
 | A platform value fails across realms | Use browser-like tests for fast feedback and Chromium for native iframe values. State which environment ran. |
 | A consumer loses an API or receives a broken package | Check positive and rejected type examples, then import the packed artifact in an isolated consumer. Exercise the compiler range for declaration changes. |
-| Release checks accept the wrong evidence | Feed incomplete, conflicting and eventually available responses to the real verifier. Check which operations were attempted. Local fixtures cannot establish publication or hosted permissions. |
+| Release checks accept the wrong evidence | Feed incomplete, conflicting and eventually available responses to the real verifier. Run the workflow shell steps with local command stubs and check their arguments and exit status. Local fixtures cannot establish publication or hosted permissions. |
 
 Use focused unit tests for rules such as retry eligibility or query encoding.
 For behavior changes, demonstrate the regression before the fix when practical.
@@ -38,7 +39,11 @@ private call order unless that order has an observable consequence.
 
 Prefer native APIs, the Node test runner and existing helpers. Use controlled
 promises and injected clocks where available. Keep network tests local and
-bound waits for failure. Benchmark smoke tests verify the harness. Compare
+bound waits for failure. Register cleanup before waiting for startup. On
+timeout, close browsers even if they launch late and stop child processes
+and their descendants before removing temporary fixtures.
+
+Benchmark smoke tests verify the harness. Compare
 performance with representative workloads under matching conditions before
 claiming a speedup.
 
@@ -51,6 +56,12 @@ which failure paths were covered.
 Use `npm run test:fast` during development to skip the packaging fixtures.
 Run the full `npm test` suite before opening a pull request. CI and release
 verification always include the packaging fixtures.
+
+The packed consumer checks TypeScript 5.0, 6 and 7 with browser libraries.
+It separately checks 6 and 7 with ES2022 and the locked Node types only.
+Node-only 5.0 is unverified because those Node types require a newer compiler.
+Keep declaration checking enabled in both configurations, and include invalid
+input examples so a missing type cannot silently weaken checks.
 
 - `npm run check:lockfile` before installing dependencies
 - `npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org`

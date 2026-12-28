@@ -263,8 +263,29 @@ export function verifyProvenance({
   }
 }
 
+async function createReleaseNotes() {
+  const { version } = JSON.parse(await readFile('package.json', 'utf8'))
+  const repository = process.env.GITHUB_REPOSITORY
+  if (!repository || !version) throw new Error('Missing release repository or version')
+  const changelog = (await readFile('CHANGELOG.md', 'utf8')).replaceAll('\r\n', '\n')
+  const sections = changelog.split(/^## /m).slice(1)
+    .filter(section => section.startsWith(`${version}\n`))
+  const entry = sections[0]?.slice(version.length).trim()
+  if (sections.length !== 1 || !entry) {
+    throw new Error(`Expected one nonempty changelog entry for ${version}`)
+  }
+  const base = `https://github.com/${repository}/blob/v${version}/`
+  const changes = entry.replaceAll('](./', `](${base}`)
+  return `${changes}\n\n[Migration guide](${base}MIGRATION.md)\n\n`
+}
+
 async function runCommand(command) {
   const { PACKAGE_NAME: packageName, PACKAGE_VERSION: packageVersion } = process.env
+  if (command === 'release-notes') {
+    // Keep multiline Markdown a single job output. Pass it to gh as data.
+    console.log(`notes_json=${JSON.stringify(await createReleaseNotes())}`)
+    return
+  }
   if (command === 'publication-state') {
     const [major, minor] = (process.argv[3] ?? '').split('.').map(Number)
     if (!(major > 11 || (major === 11 && minor >= 12))) {

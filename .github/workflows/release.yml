@@ -24,6 +24,7 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       tarball_integrity: ${{ steps.artifact.outputs.tarball_integrity }}
       tarball_name: ${{ steps.artifact.outputs.tarball_name }}
+      notes_json: ${{ steps.notes.outputs.notes_json }}
 
     steps:
       - name: Check out repository
@@ -63,6 +64,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
+
+      - name: Prepare consumer release notes
+        id: notes
+        run: node scripts/verify-release.mjs release-notes >> "$GITHUB_OUTPUT"
 
       - name: Validate lockfile before install
         run: node scripts/check-lockfile.mjs
@@ -212,7 +217,7 @@ jobs:
 
   github-release:
     if: github.event_name == 'push'
-    needs: publish
+    needs: [verify-release, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -224,6 +229,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
+          RELEASE_NOTES: ${{ fromJSON(needs.verify-release.outputs.notes_json) }}
         run: |
           if release_json="$(gh release view "$TAG_NAME" --json tagName,name,isDraft,isPrerelease,url 2>/dev/null)"; then
             RELEASE_JSON="$release_json" node <<'NODE'
@@ -237,5 +243,6 @@ jobs:
           console.log(JSON.stringify(release, null, 2))
           NODE
           else
-            gh release create "$TAG_NAME" --title "$TAG_NAME" --generate-notes --verify-tag
+            : "${RELEASE_NOTES:?Missing verified release notes}"
+            gh release create "$TAG_NAME" --title "$TAG_NAME" --notes "$RELEASE_NOTES" --generate-notes --verify-tag
           fi
