@@ -1,6 +1,6 @@
 # Migration guide
 
-## Changes since 5.0.0
+## Migrate from 5.0.0 to 5.1.0
 
 - Prepare mutable uploads before the request call. Reusing a buffer or
   modifying a form after the call no longer changes the upload, even during
