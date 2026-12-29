@@ -122,6 +122,19 @@ try {
       '',
       "const requestOptions: RequestOptions = { headers: { Accept: 'application/json' } }",
       'void requestOptions',
+      "const protectedClient = createClient({ redirect: 'error', headers: new Headers() })",
+      "void protectedClient.post('/upload', { body: new Uint8Array([1]) })",
+      "void protectedClient.post('/upload', { body: new ReadableStream<Uint8Array>() })",
+      "void protectedClient.post('/upload', { body: new FormData() })",
+      "void protectedClient.post('/upload', { body: new URLSearchParams() })",
+      '// @ts-expect-error headers must be a supported input',
+      'createClient({ headers: 123 })',
+      '// @ts-expect-error arbitrary objects are not raw fetch bodies',
+      "void protectedClient.post('/upload', { body: { unexpected: true } })",
+      '// @ts-expect-error iterable chunks are not replayable request data',
+      "void protectedClient.post('/upload', { body: [new Uint8Array([1])] })",
+      '// @ts-expect-error manual redirects are outside the public contract',
+      "void protectedClient.get('/items', { redirect: 'manual' })",
       '',
       "const queryInput: QueryInput = new URLSearchParams('tag=a&tag=b')",
       'void queryInput',
@@ -231,6 +244,7 @@ try {
           module: 'NodeNext',
           moduleResolution: 'NodeNext',
           lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+          types: [],
           strict: true,
           noEmit: true,
           skipLibCheck: false,
@@ -241,6 +255,18 @@ try {
       2,
     ),
     'utf8',
+  )
+
+  await writeFile(
+    path.join(tempDir, 'tsconfig.node.json'),
+    JSON.stringify({
+      extends: './tsconfig.json',
+      compilerOptions: {
+        lib: ['ES2022'],
+        types: ['node'],
+        typeRoots: [path.join(rootDir, 'node_modules', '@types')],
+      },
+    }),
   )
 
   await writeFile(
@@ -256,6 +282,12 @@ try {
   await execFileAsync(process.execPath, ['smoke-subpath.mjs'], { cwd: tempDir })
   for (const compiler of compilerPaths) {
     await execFileAsync(process.execPath, [compiler, '-p', 'tsconfig.json'], {
+      cwd: tempDir,
+    })
+  }
+  // The locked Node declarations require a newer compiler than our TS 5.0 floor.
+  for (const compiler of compilerPaths.slice(1)) {
+    await execFileAsync(process.execPath, [compiler, '-p', 'tsconfig.node.json'], {
       cwd: tempDir,
     })
   }

@@ -14,7 +14,41 @@ Expected flow:
    tag on the verified release commit from the merged pull request.
 6. Push the tag to GitHub.
 7. Let the `Release` workflow verify and upload one exact tarball, publish that artifact to npm, and create or verify the matching GitHub Release record.
-8. Confirm npm and GitHub Releases show the same current version.
+8. Confirm npm and GitHub Releases show the same current version, and check the consumer notes and migration link.
+
+## Compatibility and release notes
+
+Before choosing a version, compare public declarations and behavior with the
+previous published package. Include working examples from existing consumers
+when available. Group incompatible changes into a planned major release.
+Keep compatible fixes and opt-in features together when practical.
+
+Maintain a single `## Unreleased` section in `CHANGELOG.md` while work is in
+progress. During release preparation, promote it to `## X.Y.Z` and update
+`MIGRATION.md` with any caller actions. Keep the heading on its own line.
+The verification job requires exactly one nonempty entry matching
+`package.json`. Preview the matching entry from the prepared checkout with
+`GITHUB_REPOSITORY=bmurdock/clearfetch node scripts/verify-release.mjs release-notes`.
+
+The read-only job rewrites Markdown links whose targets start with `./`
+to point to files at the release tag and appends the tagged migration
+guide. It supplies the Markdown as a JSON
+string in a job output. After successful publication, the release job passes
+those notes as a quoted argument ahead of the generated change list. Reruns
+verify existing releases without rewriting their descriptions.
+
+### Earlier migration links
+
+These references supplement the original generated release notes. Use them
+when helping consumers upgrade. Published records remain unchanged.
+
+| Version | Upgrade guidance |
+| --- | --- |
+| 3.0.0 | [Scope credentials to the base origin and review readonly query metadata](https://github.com/bmurdock/clearfetch/blob/v3.0.0/MIGRATION.md#migrate-from-2x-to-300) |
+| 4.0.0 | [Review inherited credentials when changing a client's base origin](https://github.com/bmurdock/clearfetch/blob/v4.0.0/MIGRATION.md#migrate-from-3x-to-400) |
+| 5.0.0 | [Prepare uploads before hooks and review error observers](https://github.com/bmurdock/clearfetch/blob/v5.0.0/MIGRATION.md#migrate-from-4x-to-500) |
+
+## Publication and verification
 
 Before publication, the dry-run and publish jobs look up the exact name and
 version in the public npm registry. Only a 404 permits a new publication.
@@ -79,6 +113,7 @@ GitHub Actions `workflow_dispatch`.
 That dry-run path should verify:
 
 - lockfile validation before a lifecycle-script-free install
+- preparation of the versioned consumer notes and migration link
 - lint, unit and Node HTTP tests, browser-like tests, build, benchmark smoke, and TypeScript 5.0, 6.0, and 7.x declaration checks
 - dependency advisory, registry-signature, and attestation checks
 - root-only exports, built entry points, no runtime dependencies and no npm lifecycle hooks with `npm run check:package-metadata`
@@ -215,4 +250,5 @@ The release process must preserve the package’s public claims:
 - no hidden network behavior beyond the caller's request
 - package compatibility starting at Node.js `18+`, with security support limited to upstream-supported Node.js release lines
 - modern browsers with the native web platform APIs documented in `README.md`
-- TypeScript `5.0` through `7.x` for the published declaration surface
+- strict browser-type checks with TypeScript 5.0, 6 and 7, and Node-only checks
+  with TypeScript 6 and 7 using the locked Node declarations

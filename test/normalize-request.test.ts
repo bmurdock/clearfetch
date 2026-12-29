@@ -489,45 +489,6 @@ test('createBeforeRequestContext rejects streaming bodies across realms', () => 
   )
 })
 
-test('createBeforeRequestContext does not snapshot bodies for a single attempt', () => {
-  const body = new URLSearchParams({ value: 'original' })
-
-  const context = createBeforeRequestContext(
-    'https://api.example.com/users',
-    {},
-    {
-      method: 'POST',
-      body,
-      retry: {
-        attempts: 1,
-        retryOnMethods: ['POST'],
-      },
-    },
-  )
-
-  assert.equal(context.hookContext.body, body)
-  assert.equal(context.hookContext.options.maxAttempts, 1)
-})
-
-test('createBeforeRequestContext does not snapshot bodies for retry-ineligible methods', () => {
-  const body = new URLSearchParams({ value: 'original' })
-
-  const context = createBeforeRequestContext(
-    'https://api.example.com/users',
-    {},
-    {
-      method: 'POST',
-      body,
-      retry: {
-        attempts: 2,
-      },
-    },
-  )
-
-  assert.equal(context.hookContext.body, body)
-  assert.equal(context.hookContext.options.maxAttempts, 1)
-})
-
 test('buildRequestFromContext supports streams for retry-ineligible methods', () => {
   const body = new ReadableStream()
   const context = createBeforeRequestContext(

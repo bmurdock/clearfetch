@@ -164,6 +164,7 @@ function createScenarios() {
     createResponseHookScenario(0),
     createResponseHookScenario(1),
     createResponseHookScenario(3),
+    ...['none', 'headers', 'inspect'].map(mode => createSingleUploadScenario(oneMiBBuffer, mode)),
     createRetryBodyInitialScenario(
       'string-1m-control',
       oneMiBString,
@@ -251,6 +252,28 @@ function createResponseHookScenario(hookCount) {
       )
       return result.byteLength
     },
+  })
+}
+
+function createSingleUploadScenario(body, mode) {
+  const options = { method: 'POST', body, responseType: 'raw' }
+  if (mode !== 'none') {
+    options.hooks = { beforeRequest: [context => {
+      if (mode === 'inspect') sink += getBodySize(context.body)
+      context.headers.set('x-client', 'benchmark')
+    }] }
+  }
+  const response = new Response(null, { status: 204 })
+  const transport = async request => {
+    if (request.body === null) throw new Error('Missing upload')
+    return response
+  }
+  return createAsyncScenario({
+    id: `single-upload.arraybuffer-1m.${mode}`,
+    group: 'single-upload',
+    description: `construct a 1 MiB POST with hook mode ${mode} and a local stub transport`,
+    maxBatchSize: 128,
+    run: async () => (await executeRequest('https://example.test/upload', {}, options, transport)).status,
   })
 }
 

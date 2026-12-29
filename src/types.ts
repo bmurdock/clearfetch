@@ -33,6 +33,21 @@ export type QueryParams = Record<string, QueryValue>
 
 export type QueryInput = QueryParams | URLSearchParams
 
+/** Native Fetch behavior. 'error' rejects all redirects, including same-origin ones. */
+export type RedirectMode = 'follow' | 'error'
+
+// Node provides Fetch through RequestInit without the DOM-only HeadersInit
+// and BodyInit globals. Keep the browser's binary view constraints and exclude
+// Node-specific iterables, which cannot be snapshotted as replayable data.
+export type HeaderInput = NonNullable<RequestInit['headers']>
+type RawBody =
+  | string
+  | Blob
+  | FormData
+  | URLSearchParams
+  | ReadableStream
+  | Extract<RequestInit['body'], ArrayBuffer | ArrayBufferView>
+
 export interface RedactHeadersOptions {
   /** Additional names to redact alongside the built-in sensitive headers. */
   headerNames?: readonly string[]
@@ -59,8 +74,10 @@ export interface RetryOptions {
 export type BodyCapableRequestMethod = Exclude<RequestMethod, 'GET' | 'HEAD'>
 
 export interface RequestOptionsBase {
-  headers?: HeadersInit
+  headers?: HeaderInput
   query?: QueryInput
+  /** Defaults to 'follow'. Use 'error' to prevent forwarding to a redirect target. */
+  redirect?: RedirectMode
   timeout?: number
   signal?: AbortSignal
   responseType?: ResponseType
@@ -83,7 +100,7 @@ export type BodyCapableRequestWithoutBody = RequestOptionsBase & {
 
 export type RawBodyRequestOptions = RequestOptionsBase & {
   method: BodyCapableRequestMethod
-  body: BodyInit | null
+  body: RawBody | null
   json?: never
 }
 
@@ -101,7 +118,7 @@ export type RequestOptions =
 
 export type ClientMethodOptions =
   | (RequestOptionsBase & { body?: never; json?: never })
-  | (RequestOptionsBase & { body: BodyInit | null; json?: never })
+  | (RequestOptionsBase & { body: RawBody | null; json?: never })
   | (RequestOptionsBase & { body?: never; json: unknown })
 
 /**
@@ -109,7 +126,9 @@ export type ClientMethodOptions =
  */
 export interface ClientDefaults {
   baseURL?: string | URL
-  headers?: HeadersInit
+  headers?: HeaderInput
+  /** Defaults to 'follow'. Use 'error' to reject redirects for this client. */
+  redirect?: RedirectMode
   timeout?: number
   responseType?: ResponseType
   retry?: false | RetryOptions
@@ -136,6 +155,8 @@ export interface HookRetryOptions {
  */
 export interface HookRequestOptions {
   readonly method: RequestMethod
+  /** Effective policy, including the native 'follow' default. */
+  readonly redirect?: RedirectMode
   readonly attempt: number
   readonly maxAttempts: number
   readonly query?: Readonly<Record<string, PrimitiveQueryValue | readonly PrimitiveQueryValue[] | undefined>>
@@ -162,7 +183,7 @@ export interface BeforeRequestContext {
    * reads its own copy of mutable replayable data. Do not read, lock, or
    * cancel a native upload stream here. Omitted and null bodies stay distinct.
    */
-  readonly body?: BodyInit | null
+  readonly body?: RawBody | null
   readonly options: HookRequestOptions
 }
 

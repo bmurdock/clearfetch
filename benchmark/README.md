@@ -9,6 +9,13 @@ body. The rebuild scenarios include a hook reading its inspection copy.
 Header-only hooks skip that copy. Earlier reports measured an eager copy when
 a hook was configured, so account for this change when comparing baselines.
 
+The `single-upload` scenarios construct a 1 MiB binary POST through the
+attempt loop using a local stub transport. They measure request construction
+and a bodyless response, with no request hook, a header-only hook, or a hook
+that reads its inspection copy. Without hooks, the native request captures
+the data directly. Hooked requests also capture a stable payload before
+caller code can reuse the buffer. These timings exclude network transfer.
+
 Run the full local benchmark (the command builds the current source first):
 
 ```bash

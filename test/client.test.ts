@@ -21,6 +21,48 @@ test('client method helpers send the corresponding HTTP verb', async () => {
   assert.deepEqual(methods, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
 })
 
+test('redirect policy follows client, extension and request precedence on every attempt', async () => {
+  const target = 'https://example.test/items'
+  const sent: string[] = []
+  const observed: string[] = []
+  const parent = createClient({
+    redirect: 'error',
+    hooks: { beforeRequest: [({ options }) => { observed.push(options.redirect!) }] },
+  })
+  const inherited = parent.extend({ timeout: 1_000 })
+  const following = inherited.extend({ redirect: 'follow' })
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    sent.push(input.redirect)
+    return new Response(null, { status: sent.length === 5 ? 503 : 204 })
+  }, async () => {
+    await request(target)
+    await request(target, { redirect: 'error' })
+    await inherited.get(target)
+    await following.get(target)
+    await following.get(target, { redirect: 'error', retry: { attempts: 2, backoffMs: 0 } })
+    await parent.request(target, { redirect: 'follow' })
+  })
+  assert.deepEqual(sent, ['follow', 'error', 'error', 'follow', 'error', 'error', 'follow'])
+  assert.deepEqual(observed, sent.slice(2))
+})
+
+test('invalid redirect settings fail before fetch, including client construction', async () => {
+  let calls = 0
+  await withMockedFetch(async () => {
+    calls++
+    return new Response(null, { status: 204 })
+  }, async () => {
+    for (const redirect of ['manual', 'ERROR', null, false]) {
+      const invalid = { redirect } as never
+      assert.throws(() => createClient(invalid), ConfigError)
+      assert.throws(() => createClient().extend(invalid), ConfigError)
+      await assert.rejects(request('https://example.test', invalid), ConfigError)
+    }
+  })
+  assert.equal(calls, 0)
+})
+
 test('extended clients scope inherited credential headers to their parent origin', async () => {
   const seen: Headers[] = []
   const parent = createClient({
@@ -466,6 +508,7 @@ test('normalization validates and executes the same accessor values', async () =
     return new Response('ok', { status: ++attempts === 1 ? 503 : 200 })
   }, async () => {
     const result = await createClient().post('https://example.test/', {
+      get redirect() { return once('redirect', 'error' as const) },
       get body() { return once('body', 'body') },
       get query() { return once('query', { token: 'first' }) },
       get responseType() { return once('mode', 'text' as const) },
@@ -494,6 +537,7 @@ test('client creation and extension read default accessors once', async () => {
     }
     const defaults = {
       get baseURL() { return once('url', 'https://example.test') },
+      get redirect() { return once('redirect', 'error' as const) },
       get headers() { return once('headers', { accept: 'text/plain' }) },
       get timeout() { return once('timeout', 5000) },
       get responseType() { return once('mode', 'text' as const) },

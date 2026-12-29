@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -396,13 +396,104 @@ test('release verification allows other predicates alongside one SLSA bundle', (
   assert.doesNotThrow(() => verifyProvenance(inputs))
 })
 
-test('GitHub Release requires a successful publish job', async () => {
+test('release notes select one exact changelog entry and link to the tagged guide', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'clearfetch-notes-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await writeFile(join(cwd, 'package.json'), JSON.stringify({ version: '5.1.0' }))
+  const script = fileURLToPath(new URL('../scripts/verify-release.mjs', import.meta.url))
+  const generate = async (changelog: string) => {
+    await writeFile(join(cwd, 'CHANGELOG.md'), changelog)
+    return spawnSync(process.execPath, [script, 'release-notes'], {
+      cwd, encoding: 'utf8', env: { GITHUB_REPOSITORY: 'owner/clearfetch' },
+    })
+  }
+  const entry = '## 5.1.0\n\n### Added\n\n- See [usage](./README.md#usage).\n- Preserve `$HOME`.\n'
+  const result = await generate(('## Unreleased\n- Later\n' + entry + '## 5.0.0\n- Older').replaceAll('\n', '\r\n'))
+  assert.equal(result.status, 0, result.stderr)
+  const output = result.stdout.trim()
+  assert.match(output, /^notes_json=.+$/)
+  const notes = JSON.parse(output.slice('notes_json='.length)) as string
+  assert.ok(notes.includes('[usage](https://github.com/owner/clearfetch/blob/v5.1.0/README.md#usage)'))
+  assert.ok(notes.includes('https://github.com/owner/clearfetch/blob/v5.1.0/MIGRATION.md'))
+  assert.ok(notes.includes('Preserve `$HOME`.'))
+  assert.doesNotMatch(notes, /Later|Older|Unreleased/)
+  for (const invalid of ['## 5.1.01\n- Wrong', '## 5.1.0\n\n## 5.0.0\n- Older', entry + entry]) {
+    const failure = await generate(invalid)
+    assert.notEqual(failure.status, 0)
+    assert.match(failure.stderr, /changelog entry/)
+  }
+})
+
+test('GitHub Release requires verified notes and a successful publish job', async () => {
   const workflow = (await readFile(releaseWorkflowURL, 'utf8')).replaceAll('\r\n', '\n')
-  const release = workflow.match(/^  github-release:\s*\n((?:    .*\n)+)/m)?.[1]
+  const release = workflow.match(/^  github-release:\s*\n((?:    .*\n|\n)+)/m)?.[1]
   assert.ok(release)
-  assert.match(release, /^    needs: publish\s*$/m)
+  assert.match(release, /^    needs: \[verify-release, publish\]\s*$/m)
   assert.match(release, /^    if: github\.event_name == 'push'\s*$/m)
+  assert.match(workflow, /node scripts\/verify-release\.mjs release-notes >> "\$GITHUB_OUTPUT"/)
+  assert.match(release, /fromJSON\(needs\.verify-release\.outputs\.notes_json\)/)
   assert.doesNotMatch(workflow, /^ +npm view .*\|\| true/m)
+})
+
+function releaseStepScript(job: string, marker: string): string {
+  const step = job.split(/^      - /m).find(part => part.includes(marker))
+  assert.ok(step)
+  assert.doesNotMatch(step, /^        (?:if:|continue-on-error: true)/m)
+  const block = step.match(/^        run: \|\n((?:          .*\n|\n)+)/m)?.[1]
+  assert.ok(block)
+  return block.replace(/^          /gm, '')
+}
+
+test('GitHub Release creates or verifies the tagged release without contacting GitHub', {
+  skip: process.platform === 'win32' && 'The release job runs under Bash on Linux',
+}, async (t) => {
+  const workflow = (await readFile(releaseWorkflowURL, 'utf8')).replaceAll('\r\n', '\n')
+  const release = workflow.match(/^  github-release:\s*\n((?:    .*\n|\n)+)/m)?.[1]
+  assert.ok(release)
+  const script = releaseStepScript(release, 'gh release view')
+  const stubs = await readFile(new URL('./helpers/github-release-fixture.sh', import.meta.url), 'utf8')
+  const cwd = await mkdtemp(join(tmpdir(), 'clearfetch-release-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const tag = 'v5.1.0'
+  const notes = '### Added\n\n- Preserve `$HOME`, "quotes" and %0A.\n--another-line\n'
+
+  const published = { tagName: tag, name: tag, isDraft: false, isPrerelease: false, url: 'https://example.test/release' }
+  const missing = /Missing verified release notes/
+  const invalid = /published, non-prerelease/
+  for (const { scenario, input, existing, error } of [
+    { scenario: 'create', input: notes },
+    { scenario: 'missing notes', error: missing },
+    { scenario: 'empty notes', input: '', error: missing },
+    { scenario: 'published', input: notes, existing: published },
+    { scenario: 'draft', input: notes, existing: { ...published, isDraft: true }, error: invalid },
+    { scenario: 'prerelease', input: notes, existing: { ...published, isPrerelease: true }, error: invalid },
+  ]) {
+    await t.test(scenario, () => {
+      const result = spawnSync('/bin/bash', ['-e', '-c', stubs + '\n' + script], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 5_000,
+        stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+        env: {
+          PATH: '',
+          NODE_EXE: process.execPath,
+          TAG_NAME: tag,
+          RELEASE_NOTES: input,
+          EXISTING_RELEASE: JSON.stringify(existing),
+        },
+      })
+      assert.ifError(result.error)
+      const calls = result.output[3]?.split('\0')
+      assert.ok(calls)
+      assert.deepEqual(calls.slice(0, 4), ['release', 'view', tag, '--json'])
+      const fields = calls[4]?.split(',')
+      assert.ok(fields?.includes('isDraft') && fields.includes('isPrerelease'))
+      const create = ['release', 'create', tag, '--title', tag, '--notes', notes, '--generate-notes', '--verify-tag']
+      assert.deepEqual(calls.slice(5), scenario === 'create' ? [...create, ''] : [''])
+      assert.equal(result.status, error ? 1 : 0, result.stderr)
+      if (error) assert.match(result.stderr, error)
+    })
+  }
 })
 
 test('publish runs provenance verification and propagates a failed audit', {
@@ -412,13 +503,8 @@ test('publish runs provenance verification and propagates a failed audit', {
   const publish = workflow.match(/^  publish:\n((?:    .*\n|\n)+)/m)?.[1]
   assert.ok(publish)
   assert.match(publish, /^    if: github\.event_name == 'push'\s*$/m)
-  const step = publish.split(/^      - /m).find((part) => part.includes('verify-release.mjs publication-state'))
-  assert.ok(step)
   assert.doesNotMatch(publish, /^    continue-on-error: true/m)
-  assert.doesNotMatch(step, /^        (?:if:|continue-on-error: true)/m)
-  const block = step.match(/^        run: \|\n((?:          .*\n|\n)+)/m)?.[1]
-  assert.ok(block)
-  const script = block.replace(/^          /gm, '')
+  const script = releaseStepScript(publish, 'verify-release.mjs publication-state')
   const start = script.indexOf('\nexport PACKAGE_NAME PACKAGE_VERSION\n')
   assert.notEqual(start, -1)
 

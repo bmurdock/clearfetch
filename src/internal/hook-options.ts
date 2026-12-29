@@ -10,6 +10,7 @@ export function createHookRequestOptions(
   // `context.options` into a hidden mutation surface.
   const snapshot: HookRequestOptions = {
     method: options.method,
+    redirect: options.redirect,
     attempt: metadata.attempt,
     maxAttempts: metadata.maxAttempts,
     responseType: options.responseType,

@@ -1,5 +1,30 @@
 # Migration guide
 
+## Changes since 5.0.0
+
+- Prepare mutable uploads before the request call. Reusing a buffer or
+  modifying a form after the call no longer changes the upload, even during
+  an asynchronous hook. When using `beforeRequest` hooks or retries, use
+  native `FormData` files that the runtime can copy safely. If a custom
+  `File.stream()` transforms the upload, put the transformed bytes in a
+  native file first. Clearfetch rejects unsafe copies with `ConfigError`.
+  Keep streams single-use.
+- Enabling retries now preserves the runtime's native encoding of custom
+  `URLSearchParams` bodies. Review signatures that depended on re-encoding
+  spaces as `+`. For `FormData`, retries now respect the runtime's native
+  field selection. Remove unwanted fields before calling clearfetch because
+  browsers can ignore custom iterators. Multipart boundaries can still vary
+  between attempts.
+- Existing clients continue to follow redirects. For requests carrying
+  service credentials, consider `redirect: 'error'` to reject all redirects.
+  A later `'follow'` override restores native following. Earlier versions
+  through 5.0.0 do not support this option.
+- Node-only consumers can use the published types without adding browser
+  libraries. The packed Node-only checks cover TypeScript 6 and 7. The
+  browser-type checks continue to include TypeScript 5.0.
+- Review logging hooks. Select fields such as HTTP status and attempt
+  count instead of writing complete errors, URLs, causes or response bodies.
+
 ## Migrate from 4.x to 5.0.0
 
 Prepare the final payload before calling clearfetch. A `beforeRequest` hook
@@ -83,7 +108,7 @@ const inspectTags: BeforeRequestHook = ({ options }) => {
   const tags = options.query?.tags
   if (typeof tags === 'object' && tags !== null) {
     const sortedTags = [...tags].sort()
-    console.log(sortedTags)
+    console.log('Tag count', sortedTags.length)
   }
 }
 ```
@@ -233,7 +258,7 @@ try {
     signal: controller.signal,
   })
   const text = await response.text()
-  console.log(text)
+  console.log('Characters read', text.length)
 } finally {
   clearTimeout(deadline)
 }

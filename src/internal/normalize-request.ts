@@ -14,6 +14,7 @@ import { createHookRequestOptions } from './hook-options.js'
 import {
   copyEncodedForm,
   isReadableStream,
+  isSearchParamsBody,
   snapshotRequestBody,
 } from './platform-values.js'
 import {
@@ -71,7 +72,12 @@ export function createBeforeRequestContext(
   validateRetryableBody(resolvedBody, maxAttempts)
   delete normalized.json
   if (resolvedBody !== undefined) {
-    normalized.body = maxAttempts === 1 ? resolvedBody : snapshotRequestBody(resolvedBody)
+    // Without hooks or retries the native Request captures the body before
+    // execution yields. URLSearchParams use native extraction before the first hook.
+    const needsSnapshot = maxAttempts > 1 || normalized.hooks.beforeRequest.length > 0
+    normalized.body = needsSnapshot && !isSearchParamsBody(resolvedBody)
+      ? snapshotRequestBody(resolvedBody)
+      : resolvedBody
   }
 
   return createExecutionBeforeRequestContext({
@@ -112,7 +118,6 @@ export function createBeforeRequestContextFromSnapshot(
 // this hook inspects it. The prepared body can then be reused across retries.
 export function createBeforeRequestHookView(
   context: BeforeRequestContext,
-  encodedForm?: string,
 ): BeforeRequestContext {
   const { body } = context
   if (body === null || typeof body !== 'object' || isReadableStream(body)) {
@@ -128,9 +133,9 @@ export function createBeforeRequestHookView(
     set headers(value) { context.headers = value },
     get options() { return context.options },
     get body() {
-      return inspectionBody ??= encodedForm === undefined
-        ? snapshotRequestBody(body)
-        : copyEncodedForm(encodedForm)
+      return inspectionBody ??= isSearchParamsBody(body)
+        ? copyEncodedForm(body.toString())
+        : snapshotRequestBody(body)
     },
   }
 }
@@ -162,8 +167,8 @@ function createExecutionBeforeRequestContext(params: {
   Object.defineProperty(hookContext, 'body', {
     configurable: false,
     enumerable: normalized.body !== undefined,
-    value: normalized.body,
-    writable: false,
+    // Native extraction may replace a proxied form with text before hooks run.
+    get: () => normalized.body,
   })
 
   Object.defineProperty(hookContext, 'options', {
@@ -185,6 +190,7 @@ function cloneNormalizedRequestOptions(
 ): NormalizedRequestOptions {
   const snapshot: NormalizedRequestOptions = {
     method: options.method,
+    redirect: options.redirect,
     headers: new Headers(options.headers),
     responseType: options.responseType,
     retry:
@@ -244,6 +250,7 @@ export function buildRequestFromContext(
 
   const init: RequestInit = {
     method: normalizedOptions.method,
+    redirect: normalizedOptions.redirect,
     headers,
   }
 
@@ -274,6 +281,7 @@ export function normalizeRequestOptions(
 
   const rawMethod = helperMethod ?? options.method
   const method = normalizeMethod(rawMethod === undefined ? 'GET' : rawMethod)
+  const { redirect = defaults.redirect } = options
   const { timeout: requestTimeout = defaults.timeout } = options
   const timeout = normalizeTimeout(requestTimeout)
   const { responseType: mode = defaults.responseType } = options
@@ -305,6 +313,7 @@ export function normalizeRequestOptions(
 
   const normalized: NormalizedRequestOptions = {
     method,
+    redirect: normalizeRedirect(redirect),
     headers,
     responseType,
     retry,
@@ -460,6 +469,12 @@ function normalizeMethod(method: unknown): RequestMethod {
   }
 
   return method.toUpperCase() as RequestMethod
+}
+
+export function normalizeRedirect(value: unknown): NormalizedRequestOptions['redirect'] {
+  if (value === undefined) return 'follow'
+  if (value === 'follow' || value === 'error') return value
+  throw new ConfigError('`redirect` must be "follow" or "error"')
 }
 
 export function normalizeTimeout(timeout?: number): number | undefined {

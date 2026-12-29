@@ -5,6 +5,32 @@ the matching `vX.Y.Z` tag to publish to npm and a GitHub Release to exist.
 Versions `1.0.0` and `1.0.1` predate the GitHub Release record requirement;
 their npm publications and Git tags remain the historical release evidence.
 
+## Unreleased
+
+### Added
+
+- Reject redirects with `redirect: 'error'` on clients, extensions and
+  individual requests. Native following remains the default. Use blocking
+  for API keys that must never reach a redirect destination.
+
+### Fixed
+
+- Capture replayable uploads when the request is called. Prepare the final
+  payload before calling clearfetch. Reusing a buffer or editing form fields
+  afterward can no longer change the upload or a later hook's view.
+- Preserve native `FormData` field selection and `URLSearchParams` encoding
+  across hooks and retries. Forms that Fetch treats as text stay text in
+  hooks. Reject unsafe multipart file copies before sending any data.
+- Remove DOM-only header and body type names from the published declarations.
+  Strict Node-only consumers are tested with TypeScript 6 and 7.
+
+### Documentation and verification
+
+- Show selective diagnostic logging, describe credential forwarding on
+  redirects and compare JSON handling with native fetch.
+- Benchmark single-attempt uploads with and without request hooks. Include
+  consumer changes and a tagged migration guide in new GitHub Releases.
+
 ## 5.0.0
 
 ### Breaking changes

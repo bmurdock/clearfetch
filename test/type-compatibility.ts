@@ -18,6 +18,10 @@ import {
 } from '../dist/index.js'
 
 const jsonClient: HttpClient = createClient()
+const noRedirects = createClient({ redirect: 'error' })
+void noRedirects.extend({ redirect: 'follow' }).get('https://example.test', { redirect: 'error' })
+// @ts-expect-error clearfetch does not expose manual redirect handling
+void request('https://example.test', { redirect: 'manual' })
 const jsonResult: Promise<{ ok: boolean } | undefined> =
   jsonClient.get<{ ok: boolean }>('https://api.example.com/status')
 

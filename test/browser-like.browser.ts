@@ -6,6 +6,7 @@ import { Window } from 'happy-dom'
 import { ConfigError } from '../src/errors.js'
 import { createClient } from '../src/index.js'
 import { createBeforeRequestContext } from '../src/internal/normalize-request.js'
+import { withMockedFetch } from './helpers/mock-fetch.js'
 
 test('public API works in a browser-like environment', async () => {
   const window = new Window()
@@ -60,67 +61,66 @@ test('public API works in a browser-like environment', async () => {
   }
 })
 
-test('retry snapshots FormData bodies created in another realm', () => {
+test('hooks and retries keep foreign forms that native Fetch treats as text out of multipart', async () => {
   const window = new Window()
 
   try {
     const foreignBody = new window.FormData()
     foreignBody.append('value', 'original')
+    foreignBody.append('file', new window.File(['contents'], 'example.txt'))
     const body = foreignBody as unknown as FormData
-
-    const context = createBeforeRequestContext(
-      'https://api.example.com/users',
-      {},
-      {
-        method: 'POST',
-        body,
-        retry: {
-          attempts: 2,
-          retryOnMethods: ['POST'],
-        },
-      },
-    )
-
-    assert.notEqual(context.hookContext.body, body)
-    foreignBody.append('value', 'mutated')
-    assert.deepEqual(
-      [...FormData.prototype.entries.call(context.hookContext.body as FormData)],
-      [['value', 'original']],
-    )
+    const url = 'https://example.test/upload'
+    const native = new Request(url, { method: 'POST', body })
+    const type = native.headers.get('content-type')
+    assert.match(type ?? '', /^text\/plain/)
+    const expected = await native.text()
+    const sent: string[] = []
+    const inspected: unknown[] = []
+    await withMockedFetch(async input => {
+      assert.ok(input instanceof Request)
+      assert.equal(input.headers.get('content-type'), type)
+      sent.push(await input.text())
+      return new Response(null, { status: sent.length === 1 ? 503 : 204 })
+    }, async () => {
+      const pending = createClient().post(url, {
+        body, retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+        hooks: { beforeRequest: [context => { inspected.push(context.body) }] },
+      })
+      foreignBody.set('value', 'later')
+      await pending
+    })
+    assert.deepEqual(sent, [expected, expected])
+    assert.deepEqual(inspected, [expected, expected])
   } finally {
     window.close()
   }
 })
 
-test('retry rejects uncloneable foreign FormData files', () => {
+test('hooks and retries reject uncloneable foreign FormData files', () => {
   const window = new Window()
 
   try {
-    const body = new window.FormData()
-    body.append(
+    const foreign = new window.FormData()
+    foreign.append(
       'file',
       new window.File(['ABC'], 'example.txt', { type: 'text/plain' }),
     )
+    // A native form can still deliver a foreign file through its iterator.
+    const body = new FormData()
+    body[Symbol.iterator] = () => (foreign as unknown as FormData).entries()
 
-    assert.throws(
-      () =>
-        createBeforeRequestContext(
-          'https://api.example.com/users',
-          {},
-          {
-            method: 'POST',
-            body: body as unknown as FormData,
-            retry: {
-              attempts: 2,
-              retryOnMethods: ['POST'],
-            },
-          },
-        ),
-      (error) =>
-        error instanceof ConfigError &&
-        error.message ===
-          'Retry is not supported for FormData files that cannot be cloned safely',
-    )
+    for (const retry of [false, true]) {
+      assert.throws(
+        () => createBeforeRequestContext('https://api.example.com/users', {}, {
+          method: 'POST',
+          body,
+          retry: retry ? { attempts: 2, retryOnMethods: ['POST'] } : false,
+          hooks: { beforeRequest: retry ? [] : [() => {}] },
+        }),
+        (error) => error instanceof ConfigError &&
+          error.message === 'Cannot safely clone a FormData file for request hooks or retries',
+      )
+    }
   } finally {
     window.close()
   }

@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 
 import {
   AbortRequestError,
+  NetworkError,
   TimeoutError,
   createClient,
 } from '../src/index.js'
@@ -111,6 +112,56 @@ for (const timeout of [undefined, 1_000]) {
   })
 }
 
+test('blocking redirects protects same- and cross-origin destinations even on retries', {
+  timeout: 10_000,
+}, async t => {
+  const destinations: string[] = []
+  const starts: string[] = []
+  const target = createServer((_request, response) => {
+    destinations.push('other')
+    response.writeHead(204).end()
+  })
+  const source = createServer((request, response) => {
+    if (request.url === '/final') {
+      destinations.push('same')
+      response.writeHead(204).end()
+      return
+    }
+    starts.push(request.url!)
+    const location = request.url === '/same'
+      ? '/final'
+      : `http://127.0.0.1:${(target.address() as AddressInfo).port}/final`
+    response.writeHead(302, { Location: location }).end()
+  })
+  for (const server of [target, source]) {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise<void>(resolve => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    }))
+  }
+  const client = createClient({ baseURL: `http://127.0.0.1:${(source.address() as AddressInfo).port}` })
+  await client.get('/same')
+  await client.get('/other')
+  assert.deepEqual(destinations, ['same', 'other'])
+  destinations.length = 0
+  starts.length = 0
+
+  const errors: unknown[] = []
+  const protectedClient = client.extend({
+    headers: { 'X-API-Key': 'local-test' },
+    redirect: 'error',
+    hooks: { onError: [({ error }) => { errors.push(error) }] },
+  })
+  await assert.rejects(protectedClient.get('/same'), NetworkError)
+  await assert.rejects(protectedClient.get('/other', {
+    retry: { attempts: 2, backoffMs: 0 },
+  }), NetworkError)
+  assert.deepEqual(starts, ['/same', '/other', '/other'])
+  assert.deepEqual(destinations, [])
+  assert.equal(errors.length, 2)
+})
+
 test('public client works through native Node fetch and local HTTP', {
   timeout: 10_000,
 }, async (t) => {
@@ -175,6 +226,23 @@ test('public client works through native Node fetch and local HTTP', {
 
   assert.deepEqual(retried, { attempts: 2 })
   assert.deepEqual(retryBodies, ['{"stable":true}', '{"stable":true}'])
+
+  const bytes = new Uint8Array([0, 65, 66, 0])
+  const upload = client.post<{ body: string }>('/echo', { body: bytes.subarray(1, 3) })
+  bytes.fill(88)
+  assert.equal((await upload)?.body, 'AB')
+
+  retryAttempts = 0
+  retryBodies.length = 0
+  const params = new URLSearchParams({ name: 'A B' })
+  params.toString = () => 'name=A%20B'
+  const native = new Request(`http://127.0.0.1:${address.port}`, { method: 'POST', body: params })
+  const encoded = await native.text()
+  await client.post('/retry', {
+    body: params,
+    retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+  })
+  assert.deepEqual(retryBodies, [encoded, encoded])
 
   await assert.rejects(
     () => client.get('/timeout', { timeout: 20 }),
