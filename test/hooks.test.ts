@@ -85,6 +85,41 @@ async function submittedFields(request: Request) {
   return { type, fields }
 }
 
+test('hooks and retries preserve native handling of a FormData subclass with a custom tag', async () => {
+  class SummaryForm extends FormData {
+    get [Symbol.toStringTag]() { return 'SummaryForm' }
+    override toString() { return 'summary' }
+  }
+  const body = new SummaryForm()
+  body.append('item', 'original')
+  const url = 'https://example.test/upload'
+  const expected = await submittedFields(new Request(url, { method: 'POST', body }))
+  const sent: typeof expected[] = []
+  const inspected: typeof expected[] = []
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    sent.push(await submittedFields(input))
+    return new Response(null, { status: sent.length === 2 ? 503 : 204 })
+  }, async () => {
+    await request(url, {
+      method: 'POST', body,
+      hooks: { beforeRequest: [({ headers }) => headers.set('x-test', 'set')] },
+    })
+    const pending = request(url, {
+      method: 'POST', body,
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+      hooks: { beforeRequest: [async context => {
+        assert.ok(context.body !== undefined)
+        inspected.push(await submittedFields(new Request(url, { method: 'POST', body: context.body })))
+      }] },
+    })
+    body.set('item', 'later')
+    await pending
+  })
+  assert.deepEqual(sent, [expected, expected, expected])
+  assert.deepEqual(inspected, [expected, expected])
+})
+
 for (const kind of ['subclass', 'proxy']) {
   test(`a header-only hook preserves native FormData field selection (${kind})`, async () => {
     class SelectedFields extends FormData {
@@ -340,6 +375,37 @@ test('inspecting form fields preserves the submitted form and the original field
   })
   assert.deepEqual(submitted?.getAll('item'), ['one', 'two'])
   assert.deepEqual(form.getAll('item'), ['one', 'two'])
+})
+
+test('copying multipart files never bypasses an overridden upload stream', async () => {
+  class FilteredFile extends NodeFile {
+    override stream() { return new NodeFile(['visible'], 'file.txt').stream() }
+  }
+  const file = new FilteredFile(['private'], 'file.txt')
+  assert.ok(file instanceof Blob)
+  const body = new FormData()
+  body.append('file', file)
+  const url = 'https://example.test/upload'
+  let calls = 0
+  await withMockedFetch(async input => {
+    assert.ok(input instanceof Request)
+    calls++
+    const received = (await input.formData()).get('file')
+    assert.ok(received instanceof Blob)
+    assert.equal(await received.text(), 'visible')
+    return new Response(null, { status: 204 })
+  }, async () => {
+    await request(url, { method: 'POST', body })
+    await assert.rejects(request(url, {
+      method: 'POST', body,
+      hooks: { beforeRequest: [() => assert.fail('unsafe file reached a hook')] },
+    }), ConfigError)
+    await assert.rejects(request(url, {
+      method: 'POST', body,
+      retry: { attempts: 2, retryOnMethods: ['POST'], backoffMs: 0 },
+    }), ConfigError)
+  })
+  assert.equal(calls, 1)
 })
 
 test('each beforeRequest hook sees the original file timestamp on every attempt', async () => {

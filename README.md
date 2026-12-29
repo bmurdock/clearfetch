@@ -153,6 +153,10 @@ Clearfetch follows the runtime's native `Request` behavior for custom
 `URLSearchParams` encodings and `FormData` field selection, including on
 retries. Node and browsers can treat an overridden form iterator differently.
 For consistent results, put only the fields you intend to send into the form.
+If Fetch treats a form as plain text, hooks see that text. When the multipart
+encoder uses a custom `File.stream()`, requests that need a copy for hooks or
+retries fail with `ConfigError`. Put the transformed bytes in a native file
+before submitting the form.
 
 ### Extended client defaults
 

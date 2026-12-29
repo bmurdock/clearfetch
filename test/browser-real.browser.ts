@@ -116,25 +116,61 @@ test('native browser requests and cross-realm values', {
     assert.deepEqual([...await received.formData()], expected)
   })
 
+  await t.test('binary snapshots use the native view bounds even when getters are shadowed', async () => {
+    const uploads = await page.evaluate(async origin => {
+      const { createClient } = await import(`${origin}/dist/index.js`)
+      const client = createClient({ baseURL: origin })
+      const results = []
+      for (const kind of ['typed array', 'data view']) {
+        const bytes = new TextEncoder().encode('otherpublic')
+        const body = kind === 'typed array' ? bytes.subarray(5) : new DataView(bytes.buffer, 5, 6)
+        Object.defineProperties(body, {
+          byteOffset: { value: 0 },
+          byteLength: { value: bytes.length },
+          buffer: { value: new ArrayBuffer(bytes.length) },
+        })
+        const native = new Request(origin, { method: 'POST', body })
+        const inspected: string[] = []
+        const pending = client.post('/single', {
+          body,
+          hooks: { beforeRequest: [({ body }: BeforeRequestContext) => {
+            if (!(body instanceof Uint8Array)) throw new Error('Expected a binary inspection copy')
+            inspected.push(new TextDecoder().decode(body))
+            body.fill(0)
+          }] },
+        })
+        bytes.fill(0)
+        results.push({ native: await native.text(), sent: (await pending).body, inspected })
+      }
+      return results
+    }, origin)
+    for (const upload of uploads) {
+      assert.equal(upload.native, 'public')
+      assert.equal(upload.sent, upload.native)
+      assert.deepEqual(upload.inspected, [upload.native])
+    }
+  })
+
   await t.test('a proxied form retains native content type, bytes and isolated hook views on retry', async () => {
     const result = await page.evaluate(async origin => {
       const { createClient } = await import(`${origin}/dist/index.js`)
       const target = new URLSearchParams('name=A+B')
       const body = new Proxy(target, {
         get(params, key) {
+          if (key === 'toString') return () => params.toString().replaceAll('+', '%20')
           const value = Reflect.get(params, key, params)
           return typeof value === 'function' ? value.bind(params) : value
         },
       })
       const native = new Request(origin, { method: 'POST', body })
-      const inspected: string[] = []
+      const inspected: { type: string | null; text: string }[] = []
       const pending = createClient({ baseURL: origin }).post('/proxied-form', {
         body,
         retry: { attempts: 2, backoffMs: 0, retryOnMethods: ['POST'] },
-        hooks: { beforeRequest: [({ body }: BeforeRequestContext) => {
-          if (!(body instanceof URLSearchParams)) throw new Error('Missing form inspection copy')
-          inspected.push(body.toString())
-          body.set('name', 'hook')
+        hooks: { beforeRequest: [async ({ body }: BeforeRequestContext) => {
+          const copy = new Response(body)
+          inspected.push({ type: copy.headers.get('content-type'), text: await copy.text() })
+          if (body instanceof URLSearchParams) body.set('name', 'hook')
         }] },
       })
       target.set('name', 'later')
@@ -143,7 +179,7 @@ test('native browser requests and cross-realm values', {
     }, origin)
     assert.deepEqual(requestContentTypes.get('/proxied-form'), [result.type, result.type])
     assert.deepEqual(requestBodies.get('/proxied-form')?.map(body => body.toString()), [result.text, result.text])
-    assert.deepEqual(result.inspected, [result.text, result.text])
+    assert.deepEqual(result.inspected, Array(2).fill({ type: result.type, text: result.text }))
     assert.equal(result.caller, 'later')
   })
 

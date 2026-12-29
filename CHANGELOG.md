@@ -19,7 +19,8 @@ their npm publications and Git tags remain the historical release evidence.
   payload before calling clearfetch. Reusing a buffer or editing form fields
   afterward can no longer change the upload or a later hook's view.
 - Preserve native `FormData` field selection and `URLSearchParams` encoding
-  across hooks and retries. Hook edits to proxied parameters stay isolated.
+  across hooks and retries. Forms that Fetch treats as text stay text in
+  hooks. Reject unsafe multipart file copies before sending any data.
 - Remove DOM-only header and body type names from the published declarations.
   Strict Node-only consumers are tested with TypeScript 6 and 7.
 

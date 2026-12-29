@@ -118,11 +118,9 @@ export function createBeforeRequestContextFromSnapshot(
 // this hook inspects it. The prepared body can then be reused across retries.
 export function createBeforeRequestHookView(
   context: BeforeRequestContext,
-  encodedForm?: string,
 ): BeforeRequestContext {
   const { body } = context
-  if (body === undefined || body === null) return context
-  if (encodedForm === undefined && (typeof body !== 'object' || isReadableStream(body))) {
+  if (body === null || typeof body !== 'object' || isReadableStream(body)) {
     return context
   }
 
@@ -135,9 +133,9 @@ export function createBeforeRequestHookView(
     set headers(value) { context.headers = value },
     get options() { return context.options },
     get body() {
-      return inspectionBody ??= encodedForm === undefined
-        ? snapshotRequestBody(body)
-        : copyEncodedForm(encodedForm)
+      return inspectionBody ??= isSearchParamsBody(body)
+        ? copyEncodedForm(body.toString())
+        : snapshotRequestBody(body)
     },
   }
 }
@@ -169,8 +167,8 @@ function createExecutionBeforeRequestContext(params: {
   Object.defineProperty(hookContext, 'body', {
     configurable: false,
     enumerable: normalized.body !== undefined,
-    value: normalized.body,
-    writable: false,
+    // Native extraction may replace a proxied form with text before hooks run.
+    get: () => normalized.body,
   })
 
   Object.defineProperty(hookContext, 'options', {

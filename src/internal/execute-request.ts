@@ -51,7 +51,6 @@ export async function executeRequest<T = unknown>(
   // full execution context per attempt so hook mutations do not leak across retries.
   let initialContext: ExecutionBeforeRequestContext | undefined
   let contextSnapshot: BeforeRequestContextSnapshot | undefined
-  let encodedForm: string | undefined
   let observers: OnErrorHook[] | undefined
   // Capture valid observers before other hook validation can fail. Never
   // re-read caller-owned hooks to report a later preparation failure.
@@ -99,7 +98,7 @@ export async function executeRequest<T = unknown>(
           // Response.text() would strip a leading UTF-8 byte order mark.
           const extracted = new Response(body)
           const bytes = await extracted.arrayBuffer()
-          encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+          const encodedForm = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
           // A browser may extract a proxied form as plain text.
           const captured = extracted.headers.get('content-type')?.startsWith('text/plain')
             ? encodedForm
@@ -109,7 +108,7 @@ export async function executeRequest<T = unknown>(
         }
         // Without hooks the native Request can capture the body before we yield.
         if (hasBeforeHooks || signal?.aborted) {
-          await runBeforeRequestHooks(context, encodedForm)
+          await runBeforeRequestHooks(context)
         }
       } catch (error) {
         if (!signal?.aborted) throw error
@@ -198,14 +197,13 @@ export async function executeRequest<T = unknown>(
 
 async function runBeforeRequestHooks(
   context: ExecutionBeforeRequestContext,
-  encodedForm: string | undefined,
 ): Promise<void> {
   const { hooks, signal } = context.normalizedOptions
   for (const hook of hooks.beforeRequest) {
     if (signal?.aborted === true) {
       throw signal.reason
     }
-    const result = hook(createBeforeRequestHookView(context.hookContext, encodedForm))
+    const result = hook(createBeforeRequestHookView(context.hookContext))
     if (signal === undefined) {
       await result
     } else {

@@ -5,8 +5,10 @@
 - Prepare mutable uploads before the request call. Reusing a buffer or
   modifying a form after the call no longer changes the upload, even during
   an asynchronous hook. When using `beforeRequest` hooks or retries, use
-  native `FormData` files that the runtime can copy safely. Keep streams
-  single-use.
+  native `FormData` files that the runtime can copy safely. If a custom
+  `File.stream()` transforms the upload, put the transformed bytes in a
+  native file first. Clearfetch rejects unsafe copies with `ConfigError`.
+  Keep streams single-use.
 - Enabling retries now preserves the runtime's native encoding of custom
   `URLSearchParams` bodies. Review signatures that depended on re-encoding
   spaces as `+`. For `FormData`, retries now respect the runtime's native
