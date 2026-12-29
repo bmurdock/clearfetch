@@ -6,8 +6,8 @@ A dependency-free, fetch-native HTTP client for modern JavaScript and TypeScript
 npm install @gavoryn/clearfetch
 ```
 
-For upgrade steps and changes since 5.0.0, see the
-[migration guide](https://github.com/bmurdock/clearfetch/blob/main/MIGRATION.md).
+For changes since 5.0.0 and upgrade steps from earlier versions, see the
+[5.1.0 migration guide](https://github.com/bmurdock/clearfetch/blob/v5.1.0/MIGRATION.md).
 
 ## Why clearfetch?
 
